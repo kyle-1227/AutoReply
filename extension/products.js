@@ -1,6 +1,7 @@
 import { $, element, actionButton, downloadJson } from "./ui.js";
 import { createQueue } from "./queue.js";
 import { CATEGORIES, CATEGORY_SOURCE_NAMES, categoryName, resolveCategory } from "./categories.js";
+import { initializeProductLinkPicker } from "./product-link-picker.js";
 
 export function initializeProducts({ notify, captureContext, initialDraft = {}, showPage }) {
   const form = $("product-form"), enqueueDraft = createQueue();
@@ -9,6 +10,17 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
   let refreshPromise = null, refreshAgain = false, contextLocked = null;
   let selectedCategories = [], revision = 0, categoryRevision = null, categoryOptionsKey = null;
   const fields = { name: "product-name", categoryId: "product-category", aliases: "product-aliases", skuNotes: "product-notes", details: "product-details", productIds: "product-platform-id" };
+  const currentProductIds = () => new Set($("product-platform-id").value.split(/[\n,，]/).map(id => id.trim()).filter(Boolean));
+  const linkPicker = initializeProductLinkPicker({
+    captureContext,
+    getProducts: () => products,
+    getForm: () => ({ editingId, shop, ids: currentProductIds(), editable: Boolean(shop) && !busy && !refreshing && !locked }),
+    applyIds(ids) {
+      $("product-platform-id").value = [...new Set([...currentProductIds(), ...ids])].join("\n");
+      saveDraft();
+      notify(`已填入 ${ids.length} 个商品 ID，保存资料后生效。`);
+    },
+  });
   function values() { return Object.fromEntries(Object.entries(fields).map(([key, id]) => [key, $(id).value])); }
   function saveDraft() {
     const scope = captureContext(), payload = { ...values(), editingId, editingVersion };
@@ -26,6 +38,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
     for (const node of document.querySelectorAll("#product-form input, #product-form textarea, #product-form select, #product-form button, #product-list button, #legacy-products button, #category-form input, #category-form button")) node.disabled = busy || locked;
     $("skip-categories").disabled = busy;
     for (const node of $("product-transfer").querySelectorAll("button, input")) node.disabled = busy || locked || !shop;
+    linkPicker.updateControls();
   }
   function categoryPreview() {
     const used = resolveCategory({ categoryId: $("product-category").value }, selectedCategories);
@@ -49,6 +62,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
     categoryPreview();
   }
   function restoreDraft(draft = {}) {
+    linkPicker.close();
     editingId = draft.editingId || null; editingVersion = draft.editingVersion || 0;
     for (const [key, id] of Object.entries(fields)) $(id).value = Array.isArray(draft[key]) ? draft[key].join("\n") : draft[key] || "";
     categoryPreview();
@@ -69,6 +83,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       const used = resolveCategory(product, selectedCategories);
       card.append(element("p", "product-sku", categoryName(used.id)));
       if (product.aliases.length) card.append(element("p", "product-sku", product.aliases.join(" / ")));
+      if (product.productIds.length) card.append(element("p", "product-sku", `已关联 ${product.productIds.length} 条商品链接`));
       card.append(element("p", "product-details", product.details));
       if (product.skuNotes) card.append(element("p", "product-details", product.skuNotes));
       const actions = element("div", "card-actions");
@@ -76,6 +91,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       card.append(actions); return card;
     }));
     controls();
+    linkPicker.render();
   }
   function applyCatalog(data) {
     if (shop && shop !== data.shop) restoreDraft();
@@ -245,6 +261,10 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       $("legacy-products").replaceChildren();
       if (!$("view-categories").hidden) showPage("products");
     },
-    async prepareToClose() { if (busy) throw new Error("资料正在保存，请稍后挂起。"); await draftWrites; },
+    async prepareToClose() {
+      if (busy) throw new Error("资料正在保存，请稍后挂起。");
+      linkPicker.close();
+      await draftWrites;
+    },
   };
 }

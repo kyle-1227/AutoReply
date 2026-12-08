@@ -1,7 +1,7 @@
 import { emptyTask, newReview, demoReviews, demoReply, STEP_MS, MANUAL_REASON, isActive, isFinished, hasFailedReviews } from "./model.js";
 import { createQueue } from "./queue.js";
-import { reviewIdentity, validateReviewBatch, readFailureRecord } from "./review-context.js";
-import { pendingReviews, reviewProductId } from "./review-queue.js";
+import { reviewIdentity, validateReview, validateReviewBatch, readFailureRecord } from "./review-context.js";
+import { pendingReviews } from "./review-queue.js";
 
 // CDN signatures/hosts can rotate without the buyer editing the attached media.
 // Explicit fields keep comparisons stable when browser storage reorders object keys.
@@ -10,12 +10,36 @@ const reviewContent = review => JSON.stringify([review.reviewId, review.text, re
   review.platformReply.count, review.platformReply.canReply,
   review.attachments.map(({ kind, url }) => [kind, new URL(url).pathname]),
 ]);
+function setReviewInput(review, input) {
+  review.text = input.text;
+  review.platformReview = structuredClone(input);
+  review.attachments = input.attachments.map((attachment, index) => ({ ...attachment, id: `${review.id}:${index}` }));
+}
+const sameShop = (source, expected) => source?.platform === expected.platform &&
+  source.market === expected.market && source.shopId === expected.shopId;
 const publishUncertain = "无法确认这条评价是否已发布。请先在店铺评价页核对，任务不会自动重发这条回复。";
 const publishManual = {
-  ineligible: "评价已回复、已移出未回复列表或当前不允许回复，请在店铺评价页核对。",
   changed: "评价内容或商品信息已变化，请在店铺评价页核对后处理。",
   duplicate: "其他任务已处理这条评价或正在发布，请在店铺评价页核对。",
 };
+// Old tasks stored these system decisions as display text only.
+const legacyAvailabilityReasons = new Set([
+  "本次未回复列表中已不存在该评价，请人工核对店铺状态。",
+  "评价已回复、已移出未回复列表或当前不允许回复，请在店铺评价页核对。",
+  "店铺评价已回复或当前不允许回复，请人工核对。",
+]);
+function canRecheck(review) {
+  if (!review.platformReview || (review.publishState && review.publishState !== "skipped")) return false;
+  if (review.status === "skipped") return true;
+  return review.status === "manual" && !review.manualSource && review.generationRecord?.result?.decision !== "manual" &&
+    legacyAvailabilityReasons.has(review.manualReason);
+}
+
+function unavailableReason(input) {
+  if (!input) return "not_found";
+  if (input.platformReply.count > 0) return "already_replied";
+  return input.platformReply.canReply ? null : "not_allowed";
+}
 
 /**
  * One owner for a task queue. Storage, generation and browser reads are injected so
@@ -33,7 +57,6 @@ export class TaskRunner {
     this.work = null;
     this.controlAbort = null;
     this.lastControl = "";
-    this.needsScan = false;
   }
 
   snapshot() {
@@ -56,7 +79,7 @@ export class TaskRunner {
   resetCurrent() {
     const current = this.state.reviews.find(review => review.id === this.state.currentId);
     if (current?.status === "processing") {
-      if (this.state.mode === "llm") this.state.queueCursor = { productId: reviewProductId(current), reviewId: current.id };
+      if (this.state.mode === "llm") this.state.queueCursor = { reviewId: current.id };
       if (current.publishState === "dispatching") {
         current.status = "manual";
         current.publishState = "uncertain";
@@ -96,6 +119,7 @@ export class TaskRunner {
     if (this.state.status !== "running" || this.state.currentId) return;
     const next = pendingReviews(this.state)[0];
     if (!next) {
+      this.state.queueCursor = null;
       if (this.state.mode === "llm" && this.state.reviewSource) {
         this.state.nextStepAt = this.now();
         return; // Re-read once at the end to include newly arrived, unseen reviews.
@@ -105,7 +129,7 @@ export class TaskRunner {
       return;
     }
     next.status = "processing";
-    if (this.state.mode === "llm") this.state.queueCursor = { productId: reviewProductId(next), reviewId: next.id };
+    if (this.state.mode === "llm") this.state.queueCursor = { reviewId: next.id };
     this.state.currentId = next.id;
     this.state.phase = 0;
     this.state.nextStepAt = this.now() + (this.state.mode === "llm" ? 0 : this.stepMs);
@@ -193,61 +217,78 @@ export class TaskRunner {
     });
   }
 
-  mergeBatch(batch) {
+  skipReview(review, reason) {
+    if (review.status === "skipped" && review.skip?.reason === reason) return;
+    const stage = review.reply ? "before_publish" : "before_generation";
+    const at = this.now();
+    Object.assign(review, { status: "skipped", publishState: "skipped", skip: { reason, stage, at },
+      manualReason: "", reply: "", generationRecord: null, retryAt: null, completedAt: at });
+    delete review.failureRecord;
+    delete this.state.expiresAt;
+  }
+
+  mergeBatch(batch, recheck = new Set()) {
     validateReviewBatch(batch);
-    if (this.state.reviewSource && (this.state.reviewSource.shopId !== batch.source.shopId ||
-        this.state.reviewSource.platform !== batch.source.platform || this.state.reviewSource.market !== batch.source.market)) {
+    if (this.state.reviewSource && !sameShop(this.state.reviewSource, batch.source)) {
       throw new Error("当前任务的店铺发生变化，请结束任务并清空后重新读取。");
     }
     if (this.state.mode !== "llm" && this.state.reviews.length) throw new Error("请先清空演示记录，再读取店铺评价。");
     this.state.mode = "llm";
     this.state.reviewSource = structuredClone(batch.source);
-    this.state.pagination = { ...batch.pagination };
+    this.state.pagination = { ...batch.pagination, readCount: batch.reviews.length };
     const previous = new Map(this.state.reviews.filter(review => review.platformReview)
       .map(review => [reviewIdentity(review.source, review.platformReview), review]));
     const present = new Set(batch.reviews.map(review => reviewIdentity(batch.source, review)));
+    const missingButtons = new Set(batch.missingButtons);
+    const cursor = this.state.reviews.find(item => item.id === this.state.queueCursor?.reviewId);
+    const lostCursor = cursor?.platformReview && !present.has(reviewIdentity(cursor.source, cursor.platformReview));
+    const remaining = lostCursor ? pendingReviews(this.state) : [];
     for (const [key, review] of previous) {
-      if (!present.has(key) && ["pending", "failed"].includes(review.status)) {
-        review.status = "manual";
-        review.manualReason = "本次未回复列表中已不存在该评价，请人工核对店铺状态。";
-        if (review.publishState === "ready") review.publishState = "skipped";
-        delete this.state.expiresAt;
+      if (!present.has(key) && (["pending", "failed"].includes(review.status) || recheck.has(review.id))) {
+        this.skipReview(review, "not_found");
       }
     }
-    let added = 0;
-    for (const input of batch.reviews) {
+    const pageSize = batch.pagination.pageSize;
+    for (const [index, input] of batch.reviews.entries()) {
       const identity = reviewIdentity(batch.source, input);
       let review = previous.get(identity);
-      const eligible = input.platformReply.count === 0 && input.platformReply.canReply;
-      if (!eligible) {
-        if (["pending", "failed"].includes(review?.status)) {
-          review.status = "manual";
-          review.manualReason = "店铺评价已回复或当前不允许回复，请人工核对。";
-          if (review.publishState === "ready") review.publishState = "skipped";
-          delete this.state.expiresAt;
-        }
-        continue;
-      }
+      const listPosition = { index, page: batch.reviewPages?.[index] ?? Math.floor(index / pageSize) + 1, pageSize };
       if (!review) {
         review = { id: crypto.randomUUID(), text: input.text, status: "pending", manualReason: "",
           reply: "", createdAt: this.now(), completedAt: null, source: { ...batch.source } };
         this.state.reviews.push(review);
         previous.set(identity, review);
-        added++;
-      } else if (reviewContent(review.platformReview) !== reviewContent(input)) {
-        if (review.status === "replied" || (review.publishState && review.status === "manual") ||
-            (this.publishReply && review.status === "generated")) continue;
-        const preserved = ["manual", "failed"].includes(review.status);
-        Object.assign(review, { text: input.text, status: preserved ? review.status : "pending",
+      }
+      review.listPosition = listPosition;
+      const restoring = recheck.has(review.id);
+      if (!restoring && (review.status === "skipped" || review.status === "replied" ||
+          (review.publishState && review.status === "manual") || (this.publishReply && review.status === "generated"))) continue;
+      const reason = unavailableReason(input) ?? (missingButtons.has(input.reviewId) ? "no_button" : null);
+      if (reason) {
+        if (restoring || ["pending", "failed"].includes(review.status)) {
+          setReviewInput(review, input);
+          this.skipReview(review, reason);
+        }
+        continue;
+      }
+      // A recovered skip must never dispatch a draft left behind by an older version.
+      if (restoring || (review.platformReview && reviewContent(review.platformReview) !== reviewContent(input))) {
+        const preserved = !restoring && ["manual", "failed"].includes(review.status);
+        if (review.generationRecord?.result?.decision === "manual") review.manualSource = "model";
+        Object.assign(review, { status: preserved ? review.status : "pending",
           reply: "", generationRecord: null, completedAt: null, retryAt: null });
+        delete review.skip;
         delete review.publishState;
-        if (!preserved) { review.manualReason = ""; added++; }
+        if (!preserved) review.manualReason = "";
       }
       // Refresh signed media URLs even when the review itself has not changed.
-      review.platformReview = structuredClone(input);
-      review.attachments = input.attachments.map((attachment, index) => ({ ...attachment, id: `${review.id}:${index}` }));
+      setReviewInput(review, input);
     }
-    return added;
+    if (lostCursor) {
+      // The saved index can now point at a new arrival or a different page.
+      const next = remaining.find(item => item.status === "pending");
+      this.state.queueCursor = next ? { reviewId: next.id } : null;
+    }
   }
 
   async read() {
@@ -263,10 +304,12 @@ export class TaskRunner {
       if (!current()) throw new DOMException("评价读取已停止。", "AbortError");
       if (!await this.canRead()) throw new Error("当前来源页无法读取评价。");
       if (!current()) throw new DOMException("评价读取已停止。", "AbortError");
-      const batch = await this.readReviews({ signal: work.controller.signal });
+      const recheck = this.state.reviews.filter(canRecheck);
+      const batch = await this.readReviews({ signal: work.controller.signal,
+        checkButtons: recheck.map(review => review.platformReview.reviewId) });
       await this.enqueue(async () => {
         if (!current() || !await this.canRead() || !current()) throw new DOMException("来源页已改变。", "AbortError");
-        this.mergeBatch(batch);
+        this.mergeBatch(batch, new Set(recheck.map(review => review.id)));
         this.state.reading = false;
         this.state.endReason = "";
         if (isFinished(this.state)) this.state.status = "idle";
@@ -291,19 +334,70 @@ export class TaskRunner {
     void this.runGeneration(work).catch(() => {}); // commit publishes storage failures.
   }
 
-  advanceAfterReview(review) {
-    this.state.queueCursor = { productId: reviewProductId(review), reviewId: null };
+  advanceAfterReview() {
     this.work = null;
     this.state.callState = null;
-    this.state.currentId = null;
+    this.resetCurrent();
     this.claimNext();
     return this.commit();
+  }
+
+  reconcileRemaining(batch) {
+    this.mergeBatch(batch);
+    if (!this.state.reviews.some(item => item.status === "pending")) this.state.status = "completed";
+  }
+
+  // Positions are from the last full read. Nearby IDs remain useful even when
+  // published rows have disappeared and the saved page is several pages off.
+  lookupPosition(review) {
+    const position = review.listPosition;
+    if (!Number.isInteger(position?.index) || !Number.isInteger(position.pageSize)) return position;
+    const before = [], after = [];
+    for (const item of this.state.reviews) {
+      const distance = item.listPosition?.index - position.index;
+      if (!distance || Math.abs(distance) > position.pageSize || !item.platformReview || !sameShop(item.source, review.source)) continue;
+      (distance < 0 ? before : after).push(item.platformReview.reviewId);
+    }
+    return { ...position, before, after };
+  }
+
+  async refreshCurrentReview(review, work, current) {
+    const source = this.state.reviewSource;
+    const reviewId = review.platformReview.reviewId;
+    work.position = this.lookupPosition(review);
+    const batch = await this.readReviews({ signal: work.controller.signal, includeReview: true,
+      lookup: { shopId: source.shopId, reviewId, position: work.position } });
+    return this.enqueue(async () => {
+      if (!current() || !await this.canProcess() || !current()) return false;
+      if (!sameShop(batch.source, source) || !sameShop(review.source, source)) {
+        throw Object.assign(new Error("评价来源店铺已改变，请核对原任务页。"), { code: "PAGE_READ_FAILED" });
+      }
+      const input = batch.reviews.find(item => item.reviewId === reviewId);
+      if (input) validateReview(input);
+      const reason = unavailableReason(input);
+      if (reason) {
+        if (batch.scannedList) this.reconcileRemaining(batch.scannedList);
+        if (input) setReviewInput(review, input);
+        this.skipReview(review, reason);
+        await this.advanceAfterReview();
+        return false;
+      }
+      if (reviewContent(review.platformReview) !== reviewContent(input)) {
+        review.reply = "";
+        review.generationRecord = null;
+        review.retryAt = null;
+        delete review.publishState;
+      }
+      setReviewInput(review, input);
+      return true;
+    });
   }
 
   async runPublication(review, work, current) {
     const failure = message => Object.assign(new Error(message), { code: "PUBLISH_FAILED" });
     const result = await this.publishReply(structuredClone(review), {
       signal: work.controller.signal,
+      position: work.position,
       beforeSubmit: () => this.enqueue(async () => {
         if (!current() || !await this.canProcess() || !current()) throw new DOMException("已停止发布，来源页已改变。", "AbortError");
         review.publishState = "dispatching";
@@ -316,6 +410,10 @@ export class TaskRunner {
         review.status = "replied";
         review.completedAt = this.now();
         delete review.publishState;
+      } else if (result.state === "ineligible" || result.state === "missing") {
+        if (result.scannedList) this.reconcileRemaining(result.scannedList);
+        if (result.platformReply) review.platformReview.platformReply = result.platformReply;
+        this.skipReview(review, result.reason || (result.state === "missing" ? "not_found" : "not_allowed"));
       } else if (Object.hasOwn(publishManual, result.state)) {
         review.status = "manual";
         review.manualReason = publishManual[result.state];
@@ -331,7 +429,7 @@ export class TaskRunner {
       } else {
         throw failure(publishUncertain);
       }
-      await this.advanceAfterReview(review);
+      await this.advanceAfterReview();
     });
   }
 
@@ -340,21 +438,19 @@ export class TaskRunner {
     const review = this.state.reviews.find(item => item.id === this.state.currentId);
     try {
       if (!current()) return;
-      if (!review || this.needsScan) {
+      if (!review) {
         const batch = await this.readReviews({ signal: work.controller.signal });
         await this.enqueue(async () => {
           if (!current() || !await this.canProcess() || !current()) return;
           this.resetCurrent();
-          const added = this.mergeBatch(batch);
-          const firstScan = this.needsScan;
-          this.needsScan = false;
+          this.reconcileRemaining(batch);
           this.work = null;
-          if (!firstScan && !added && !this.state.reviews.some(item => item.status === "pending")) this.state.status = "completed";
-          else this.claimNext();
+          this.claimNext();
           await this.commit();
         });
         return;
       }
+      if (review.platformReview && (!await this.refreshCurrentReview(review, work, current) || !current())) return;
       if (review.publishState === "ready" && this.publishReply) {
         await this.runPublication(review, work, current);
         return;
@@ -389,7 +485,7 @@ export class TaskRunner {
           await this.commit();
           return;
         }
-        await this.advanceAfterReview(review);
+        await this.advanceAfterReview();
       });
       if (current() && review.publishState === "ready") await this.runPublication(review, work, current);
     } catch (error) {
@@ -400,7 +496,7 @@ export class TaskRunner {
         if (failure && review) {
           if (!await this.canProcess() || !current()) return;
           Object.assign(review, { status: "failed", failureRecord: failure, reply: "", completedAt: null, retryAt: null, generationRecord: null });
-          await this.advanceAfterReview(review);
+          await this.advanceAfterReview();
           return;
         }
         const dispatching = review?.publishState === "dispatching";
@@ -422,7 +518,6 @@ export class TaskRunner {
   startProcessing() {
     this.cancelTick();
     this.state.status = "running";
-    this.needsScan = this.state.mode === "llm" && Boolean(this.state.reviewSource);
     this.claimNext();
   }
 
@@ -484,6 +579,7 @@ export class TaskRunner {
           const review = this.getReview(payload.id);
           if (!["pending", "failed"].includes(review.status)) throw new Error("请先暂停当前处理，再标记尚未完成的评价。");
           review.status = "manual";
+          review.manualSource = "operator";
           review.manualReason = String(payload.reason || "").trim() || MANUAL_REASON;
           if (review.publishState === "ready") review.publishState = "skipped";
           delete this.state.expiresAt;

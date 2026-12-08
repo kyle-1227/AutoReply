@@ -58,6 +58,7 @@
             <div><span class="stat-label">待处理</span><span id="count-pending" class="stat-value">0</span></div>
             <div><span id="result-count-label" class="stat-label">模拟已回复</span><span id="count-replied" class="stat-value">0</span></div>
             <div><span class="stat-label">待人工</span><span id="count-manual" class="stat-value">0</span></div>
+            <div id="skipped-stat" hidden><span class="stat-label">已跳过</span><span id="count-skipped" class="stat-value">0</span></div>
             <div id="failed-stat" hidden><span class="stat-label">失败</span><span id="count-failed" class="stat-value">0</span></div>
             <div class="processed-stat"><span class="stat-label">已处理</span><span id="progress-value">0/0</span></div>
           </div>
@@ -68,16 +69,10 @@
           </div>
         </section>
 
-        <div class="queue-heading"><h2>评价队列</h2><select id="review-filter" aria-label="筛选评价"><option value="all">全部评价</option><option value="pending">待处理</option><option id="failed-filter" value="failed" hidden>生成失败</option><option value="generated">已生成待确认</option><option id="replied-filter" value="replied">模拟已回复</option><option value="manual">待人工</option></select></div>
+        <div class="queue-heading"><h2>评价队列</h2><select id="review-filter" aria-label="筛选评价"><option value="all">全部评价</option><option value="pending">待处理</option><option id="failed-filter" value="failed" hidden>生成失败</option><option value="generated">已生成待确认</option><option id="replied-filter" value="replied">模拟已回复</option><option value="manual">待人工</option><option value="skipped">已跳过</option></select></div>
 
         <button id="import-legacy" type="button" class="button secondary" hidden>恢复旧版记录</button>
         <p id="retention-status" class="notice" role="status" hidden></p>
-        <div id="recovery-controls" class="recovery-controls" hidden>
-          <label class="field-label" for="saved-records">保存的任务记录</label>
-          <select id="saved-records" aria-label="选择保存的任务记录"></select>
-          <button id="restore-record" type="button" class="button secondary">恢复到此页</button>
-        </div>
-
         <div id="task-empty" class="empty-state">
           <h3>暂无评价</h3>
           <button type="button" class="button primary" data-go="add">添加一条评价</button>
@@ -138,7 +133,12 @@
           <p id="products-status" class="product-field muted" role="status">正在识别当前店铺…</p>
           <div class="product-field"><label class="field-label" for="product-aliases">识别名称 / 别名（可选，一行一个）</label><textarea id="product-aliases" rows="2" placeholder="例如 Konjac Rice"></textarea></div>
           <div class="product-field"><label class="field-label" for="product-notes">规格简要说明（可选）</label><textarea id="product-notes" rows="2"></textarea></div>
-          <details class="product-field"><summary>明确关联商品 ID（可选）</summary><label class="field-label" for="product-platform-id">同款多个商品 ID，一行一个</label><textarea id="product-platform-id" rows="2"></textarea></details>
+          <details class="product-field">
+            <summary>明确关联商品 ID（可选）</summary>
+            <div class="product-id-tools"><button id="recognize-product-ids" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="product-link-dialog" disabled>识别本店商品</button></div>
+            <label class="field-label" for="product-platform-id">同款多个商品 ID，一行一个</label>
+            <textarea id="product-platform-id" rows="2"></textarea>
+          </details>
           <div class="product-field"><label class="field-label" for="product-file">导入 TXT 资料</label><input id="product-file" type="file" accept=".txt,text/plain"></div>
           <div class="product-field"><label class="field-label" for="product-details">产品公共资料</label><textarea id="product-details" rows="7" placeholder="填写适用于全部规格的材质、使用方法、注意事项等" required></textarea></div>
           <p id="product-error" class="inline-error" role="alert" hidden></p>
@@ -170,6 +170,21 @@
 
     <dialog id="media-dialog" aria-labelledby="media-dialog-title"><div class="card-heading"><h2 id="media-dialog-title">评价素材</h2><button type="button" class="button text-button" data-close="media-dialog">关闭</button></div><div id="dialog-media" class="media-grid"></div><button id="reselect-button" type="button" class="button secondary">重新选择附件</button></dialog>
     <input id="reselect-input" type="file" accept="image/*,video/*" multiple hidden>
+    <dialog id="product-link-dialog" aria-labelledby="product-link-title">
+      <div class="card-heading"><h2 id="product-link-title">选择同款商品链接</h2><button type="button" class="button text-button" data-close="product-link-dialog">关闭</button></div>
+      <p id="product-link-status" class="muted product-link-status" role="status"></p>
+      <div id="product-link-results" hidden>
+        <label class="visually-hidden" for="product-link-search">按商品标题或 ID 搜索</label>
+        <input id="product-link-search" type="text" placeholder="搜索商品标题或 ID">
+        <label class="checkbox-label product-link-filter"><input id="product-link-unbound" type="checkbox">仅显示未关联</label>
+        <div id="product-link-list" class="product-link-list" role="group" aria-label="本店商品链接"></div>
+        <p id="product-link-empty" class="muted" hidden>没有符合条件的商品。</p>
+      </div>
+      <div class="form-actions">
+        <button id="apply-product-links" type="button" class="button primary" disabled>填入所选 ID</button>
+        <button id="refresh-product-links" type="button" class="button secondary" disabled>重新读取</button>
+      </div>
+    </dialog>
     <dialog id="update-dialog" aria-labelledby="update-title">
       <div class="card-heading"><h2 id="update-title">版本更新</h2><button type="button" class="button text-button" data-close="update-dialog">关闭</button></div>
       <dl class="version-details">

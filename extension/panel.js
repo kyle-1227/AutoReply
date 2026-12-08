@@ -1,4 +1,4 @@
-import { counts, readWarning, MANUAL_REASON, isActive, isFinished, emptyTask } from "./model.js";
+import { counts, processedCount, MANUAL_REASON, isActive, isFinished, emptyTask } from "./model.js";
 import { addFiles, releaseFile, releaseAllFiles, renderMedia } from "./media.js";
 import { initializeProducts } from "./products.js";
 import { $, element, sendMessage } from "./ui.js";
@@ -15,7 +15,7 @@ const productTabs = ["products", "categories"];
 const enqueueDraft = createQueue();
 const enqueueSnapshot = createQueue();
 const pageMedia = new Map();
-const runLabels = { idle: "未开始", running: "运行中", paused: "已暂停", recovering: "页面恢复中", completed: "本轮完成", ended: "已结束" };
+const runLabels = { idle: "未开始", running: "运行中", paused: "已暂停", recovering: "页面恢复中", completed: "本轮已完成", ended: "已结束" };
 
 let state = null;
 let context = null;
@@ -54,6 +54,8 @@ function loadDraft(draft = {}) {
   updateManualField();
 }
 
+const changesBinding = command => command === "END" || command === "READ_REVIEWS";
+
 function applySnapshot(next, restoreDraft = false) {
   if (!next || (context?.contextId && next.contextId !== context.contextId)) return Promise.resolve();
   latestBindingRevision = Math.max(latestBindingRevision, next.bindingRevision || 0);
@@ -71,7 +73,7 @@ function applySnapshot(next, restoreDraft = false) {
     const changedPage = context && context.bindingRevision !== next.bindingRevision;
     if (changedPage) {
       await Promise.allSettled([draftWrites, productEditor?.flushDrafts()]);
-      const fresh = await sendMessage({ type: "HELLO" });
+      const fresh = await sendMessage({ type: "HELLO", refresh: true });
       next = fresh.snapshot.busy && !fresh.snapshot.state ? { ...next, busy: fresh.snapshot.busy } : fresh.snapshot;
       if (next.contextId !== context.contextId || next.bindingRevision < latestBindingRevision) return;
       latestBindingRevision = next.bindingRevision;
@@ -136,7 +138,7 @@ function captureContext() {
     try {
       if (!draft) check();
       const response = await sendMessage({ type, ...identity, ...fields });
-      if (!draft && !["RESTORE_RECORD", "END"].includes(fields.command)) check();
+      if (!draft && !changesBinding(fields.command)) check();
       return response;
     } catch (error) { if (!draft) check(); throw error; }
   } };
@@ -147,9 +149,14 @@ function request(type, fields = {}) { return captureContext().request(type, fiel
 async function command(name, payload) {
   const scope = captureContext();
   const response = await scope.request("COMMAND", { command: name, payload });
-  await applySnapshot(response.snapshot, ["IMPORT_LEGACY", "RESTORE_RECORD"].includes(name));
-  if (!["RESTORE_RECORD", "END"].includes(name)) scope.check();
-  return response.snapshot.state;
+  const next = response.snapshot;
+  await applySnapshot(next, name === "IMPORT_LEGACY");
+  if (changesBinding(name)) {
+    if (context?.taskId !== next.taskId || context.bindingRevision !== next.bindingRevision || context.valid === false) {
+      throw Object.assign(new Error("页面已切换，已忽略原页面的操作。"), { stalePage: true });
+    }
+  } else scope.check();
+  return next.state;
 }
 
 function switchTab(name, focus = false) {
@@ -196,12 +203,15 @@ function renderAccess() {
   document.querySelector(".control-dock").hidden = blocked ||
     (["add", ...productTabs].includes(activeTab) && !isActive(state) && !state?.reading);
   if (blocked) {
-    $("context-notice-title").textContent = context.busy ? "此窗口正在使用" : context.expired ? "记录已自动清理" : "来源页面已改变";
-    $("context-notice-text").textContent = context.busy
+    $("context-notice-title").textContent = context.busy?.sameShop ? "本店任务已在其他页面打开"
+      : context.busy ? "此窗口正在使用" : context.expired ? "记录已自动清理" : "来源页面已改变";
+    $("context-notice-text").textContent = context.busy?.sameShop
+      ? "请回到原任务所在窗口的评价页查看进度或继续任务。"
+      : context.busy
       ? "任务仍绑定原评价页。请返回已有任务，或在新窗口开始其他任务。"
       : context.expired ? "本轮记录已超过保存时间。请在目标网页重新打开插件。"
       : "原任务已结束，记录已保存。请在目标网页点击工具栏的 AutoReply 图标重新打开。";
-    $("context-return").hidden = !context.busy;
+    $("context-return").hidden = !context.busy || (context.busy.sameShop && context.busy.windowId !== context.source?.windowId);
     $("context-return").textContent = context.busy?.sourceAway ? "返回评价页" : "返回任务页";
   } else if (context?.source) {
     $("source-label").textContent = context.bound ? "固定处理的页面" : "准备使用的页面";
@@ -218,15 +228,6 @@ function renderRecovery() {
   $("import-legacy").hidden = !context.legacyAvailable || context.bound || state.reviews.length > 0;
   $("retention-status").hidden = !context.expiresAt || !isFinished(state);
   $("retention-status").textContent = context.expiresAt ? `本轮记录于 ${new Date(context.expiresAt).toLocaleString()} 自动清理` : "";
-  const history = context.history || [];
-  $("recovery-controls").hidden = context.bound || !history.length;
-  const selected = $("saved-records").value;
-  $("saved-records").replaceChildren(...history.map(record => {
-    const option = element("option", "", `${record.source.title || record.source.url} · ${record.failed ? "有失败" : runLabels[record.status]} · ${record.replied + (record.generated || 0)}/${record.total}${record.failed ? ` · 失败 ${record.failed}` : ""}`);
-    option.value = record.id;
-    return option;
-  }));
-  if (history.some(record => record.id === selected)) $("saved-records").value = selected;
 }
 
 function renderCosts() {
@@ -245,7 +246,7 @@ function renderCosts() {
   }
 }
 
-function taskLabels(running, failed, warning) {
+function taskLabels(running, failed) {
   if (context.sourceAway) return ["等待返回", "等待返回", "等待返回原评价页"];
   if (pauseRequested) return ["正在暂停", "正在暂停…", "正在暂停"];
   if (running) {
@@ -258,7 +259,6 @@ function taskLabels(running, failed, warning) {
   }
   if (state.status === "completed") {
     if (failed) return ["本轮结束 · 有失败", "本轮结束 · 有失败"];
-    if (warning) return ["已读完成 · 数量待核对", "已读评价已完成"];
     return [runLabels.completed, "本轮已完成"];
   }
   return [runLabels[state.status], `${state.status === "paused" ? "继续" : "开始"}${state.mode === "llm" ? "生成并发布" : "演示"}`];
@@ -268,20 +268,21 @@ function render() {
   renderCosts();
   if (!state) return;
   const totals = counts(state);
-  const warning = readWarning(state);
   $("component-status").textContent = context?.component?.message || "";
   const running = isActive(state) || state.reading;
-  const [status, action, accessibleAction = action] = taskLabels(running, totals.failed, warning);
+  const [status, action, accessibleAction = action] = taskLabels(running, totals.failed);
   const displayStatus = pauseRequested ? "paused" : state.status;
   $("count-pending").textContent = totals.waiting;
   $("count-replied").textContent = totals.replied;
   const replyLabel = state.mode === "llm" ? "已发布" : "模拟已回复";
   $("result-count-label").textContent = replyLabel;
   $("replied-filter").textContent = replyLabel;
-  $("read-summary").textContent = !state.reviewSource ? "" : warning
-    ? `已读取 ${state.pagination.readCount} 条 · 平台显示 ${state.pagination.total} 条` : `最近读取的未回复评价 ${state.pagination?.total ?? 0} 条`;
+  $("read-summary").textContent = state.reviewSource
+    ? `已读取 ${state.pagination?.readCount ?? state.pagination?.total ?? 0} 条未回复评价` : "";
   document.querySelectorAll('[data-command="SAMPLES"]').forEach(button => { button.hidden = state.mode === "llm"; });
   $("count-manual").textContent = totals.manual;
+  $("count-skipped").textContent = totals.skipped;
+  $("skipped-stat").hidden = !totals.skipped;
   $("count-failed").textContent = totals.failed;
   $("failed-stat").hidden = !totals.failed;
   $("failed-filter").hidden = !totals.failed;
@@ -291,10 +292,10 @@ function render() {
   $("manual-page-count").textContent = `${totals.manual} 条`;
   $("run-status").textContent = status;
   $("run-status").dataset.status = displayStatus;
-  $("run-status").dataset.warning = Boolean(warning || totals.failed);
+  $("run-status").dataset.warning = Boolean(totals.failed);
   $("task-empty").hidden = totals.total > 0;
   $("task-content").hidden = totals.total === 0;
-  const processed = totals.replied + totals.generated + totals.manual;
+  const processed = processedCount(totals);
   $("progress-value").textContent = `${processed}/${totals.total}`;
   const progress = totals.total ? processed / totals.total : 0;
   const percent = totals.failed ? Math.floor(progress * 100) : Math.round(progress * 100);
@@ -302,9 +303,8 @@ function render() {
   $("progress-fill").style.transform = `scaleX(${progress})`;
   $("task-progress").setAttribute("aria-valuenow", String(percent));
   $("clear-button").disabled = running;
-  $("error-banner").hidden = !state.error && !state.endReason && !warning;
-  $("error-banner").textContent = state.error || state.endReason || warning;
-  $("error-banner").classList.toggle("notice-warning", Boolean(warning) && !state.error && !state.endReason);
+  $("error-banner").hidden = !state.error && !state.endReason;
+  $("error-banner").textContent = state.error || state.endReason;
   $("run-button").textContent = action;
   $("run-button").disabled = controlBusy || switchingPage || context.sourceAway || (!running && context.bound && !context.pageReady) ||
     (!running && state.mode === "llm" && (!context.pageReady || !isReviewPage(context.source?.url))) ||
@@ -480,7 +480,7 @@ $("read-reviews").addEventListener("click", onAction(async () => {
   try {
     await command("READ_REVIEWS");
     switchTab("tasks");
-    notify(readWarning(state) || `已读取 ${state.pagination.readCount ?? state.pagination.total} 条未回复评价。开始任务后，符合规则的回复将公开发布。`);
+    notify(`已读取 ${state.pagination.readCount ?? state.pagination.total} 条未回复评价。开始任务后，符合规则的回复将公开发布。`);
   } finally { if (scope.isCurrent()) { readBusy = false; renderAccess(); } }
 }));
 $("end-button").addEventListener("click", onAction(() => controlTask("END")));
@@ -493,18 +493,6 @@ $("return-rating").addEventListener("click", onAction(() => request("RETURN_SOUR
 $("import-legacy").addEventListener("click", onAction(async () => {
   await command("IMPORT_LEGACY");
   notify("旧版记录已恢复，确认来源页后可继续演示。");
-}));
-
-$("restore-record").addEventListener("click", onAction(async () => {
-  const scope = captureContext();
-  const id = $("saved-records").value;
-  const record = context.history.find(item => item.id === id);
-  if (!record || !confirm(`将“${record.source.title || record.source.url}”的记录恢复到当前页面？\n${context.source.url}\n恢复后等待手动开始，当前记录另行保留。`)) return;
-  await draftWrites;
-  await productEditor?.prepareToClose();
-  scope.check();
-  await command("RESTORE_RECORD", { id });
-  notify("记录已恢复到此页，点击开始或继续后才会运行。");
 }));
 
 $("review-filter").addEventListener("change", () => renderReviews(state, pauseRequested));

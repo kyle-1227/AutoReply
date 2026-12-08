@@ -64,7 +64,6 @@ main { padding-bottom: 108px; }
 .run-status[data-status="paused"] { color: var(--amber); }
 .run-status[data-status="recovering"] { color: var(--blue); }
 .run-status[data-status="completed"][data-warning="true"] { color: var(--amber); white-space: normal; }
-.notice.notice-warning { color: var(--amber); background: #fff9ee; border-color: #eddab4; }
 #end-button { flex-shrink: 0; min-height: 36px; padding: 6px 11px; background: transparent; }
 .task-overview { padding: 18px 16px 20px; border-bottom: 1px solid var(--line); }
 .stats { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 6px; }
@@ -75,7 +74,7 @@ main { padding-bottom: 108px; }
 #count-pending { color: var(--blue); }
 #count-manual { color: var(--amber); }
 #count-failed { color: var(--danger); }
-.stats:has(#failed-stat:not([hidden])) .processed-stat { flex-basis: 100%; border-left: 0; padding-left: 0; }
+.stats:has(#failed-stat:not([hidden]), #skipped-stat:not([hidden])) .processed-stat { flex-basis: 100%; border-left: 0; padding-left: 0; }
 .progress-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #progress-value { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .progress { flex: 1; height: 5px; overflow: hidden; border-radius: 3px; background: #e7ebf1; }
@@ -174,6 +173,15 @@ input[type="text"], input[type="password"] { min-height: 42px; }
 textarea::placeholder, input::placeholder { color: #7a8491; }
 textarea:focus, input[type="text"]:focus, input[type="password"]:focus { border-color: var(--blue); }
 .product-field + .product-field { margin-top: 20px; }
+.product-id-tools { margin: 12px 0; }
+.product-link-status { margin: 10px 0; overflow-wrap: anywhere; }
+.product-link-filter { margin: 12px 0 8px; color: var(--muted); font-size: 14px; }
+.product-link-list { max-height: min(40vh, 360px); overflow-y: auto; overscroll-behavior: contain; }
+.product-link-option { display: grid; grid-template-columns: 16px 42px minmax(0, 1fr); align-items: center; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--line); cursor: pointer; }
+.product-link-option[data-assigned="true"] { cursor: default; }
+.product-link-thumbnail { width: 42px; height: 42px; object-fit: cover; border-radius: 4px; background: var(--surface); }
+.product-link-copy { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.product-link-copy code { font: inherit; font-variant-numeric: tabular-nums; }
 .product-name { overflow-wrap: anywhere; }
 .product-sku { margin-top: 5px; color: var(--muted); overflow-wrap: anywhere; }
 .product-details { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -206,8 +214,6 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .notice-error { border-color: #f0d2cd; background: #fff5f3; color: var(--danger); }
 .source-away { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface); }
 .inline-error { margin-top: 12px; color: var(--danger); }
-.recovery-controls { margin: 0 var(--gutter) 20px; padding: 15px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
-.recovery-controls select { width: 100%; max-width: none; margin-bottom: 10px; }
 #import-legacy { margin: 0 var(--gutter) 20px; }
 .control-dock { position: fixed; z-index: 10; inset: auto 0 0; padding: 12px var(--gutter) 16px; border-top: 1px solid var(--line); background: var(--paper); }
 .dock-actions { display: flex; gap: 10px; }

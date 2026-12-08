@@ -33,7 +33,7 @@ export async function publishOnReviewPage(operationId, expectedUrl, shop, review
   const inspect = () => {
     if (!checkShop()) return { state: "blocked", message: "评价来源页或店铺身份已改变。" };
     if (dialogs().length) return { state: "blocked", message: "请先关闭评价页上已打开的弹窗。" };
-    if (!document.querySelector(awaiting)?.classList.contains("pulse-toggle-button-checked")) return { state: "missing" };
+    if (!document.querySelector(awaiting)) return { state: "blocked", message: "未能核对商品评分页面。" };
     const rows = document.querySelector('[data-tid="rating-list"]')?.children;
     const identified = [...(rows || [])].map(row => [row, findProps(row, fiber =>
       fiber.key === review.reviewId && fiber.memoizedProps?.itemInfo?.main_review_id === review.reviewId)?.itemInfo]);
@@ -41,18 +41,29 @@ export async function publishOnReviewPage(operationId, expectedUrl, shop, review
     if (!matches.length) return { state: "missing" };
     if (matches.length !== 1) return { state: "blocked", message: "评价编号重复，无法安全定位回复框。" };
     const [row, item] = matches[0];
-    if (item.reply_count !== 0 || item.can_reply !== true) return { state: "ineligible" };
+    if (!Number.isInteger(item.reply_count) || item.reply_count < 0 || typeof item.can_reply !== "boolean") {
+      return { state: "blocked", message: "平台未返回有效的回复状态，请检查评价页。" };
+    }
+    if (item.reply_count > 0 || !item.can_reply) {
+      return { state: "ineligible", reason: item.reply_count ? "already_replied" : "not_allowed",
+        platformReply: { count: item.reply_count, canReply: item.can_reply } };
+    }
     if (item.review_text !== review.text || (item.star_level ?? null) !== review.rating ||
         item.product_info?.product_id !== review.product.productId ||
         (item.product_info?.sku_id ?? null) !== review.product.skuId ||
         (item.last_modify_time ?? null) !== review.modifiedAt) return { state: "changed" };
     const button = action(row, /^(回复|回覆|reply)$/i, "div,button,a,[role=button]",
       node => typeof fiberOf(node)?.memoizedProps?.onClick === "function");
-    if (!button) return { state: "ineligible" };
+    if (!button) return { state: "ineligible", reason: "no_button" };
     return { state: "ready", button };
   };
 
-  const { button, ...result } = inspect();
+  let inspected = inspect();
+  if (reply === null && inspected.reason === "no_button") {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    inspected = inspect();
+  }
+  const { button, ...result } = inspected;
   if (reply === null || result.state !== "ready") return result;
   if (window[key]) return { state: "blocked", message: "此页面已有正在执行的发布操作。" };
   let stopped = false, clicked = false, completed = false, ownedEditor;
@@ -148,7 +159,7 @@ export async function publishOnReviewPage(operationId, expectedUrl, shop, review
   }
 }
 
-export async function publishReply(context, item, { browser = chrome, signal, beforeSubmit }) {
+export async function publishReply(context, item, { browser = chrome, signal, beforeSubmit, position = item.listPosition }) {
   const source = { tabId: context.tabId, windowId: context.windowId, url: context.url };
   const review = item.platformReview, shop = item.source, text = item.reply;
   if (!isReviewPage(source.url) || !shop || shop.platform !== "tiktok_shop" ||
@@ -191,12 +202,12 @@ export async function publishReply(context, item, { browser = chrome, signal, be
   }
   let ready = await run(null);
   if (ready.state === "missing") {
-    const found = await readReviews(source, { browser, signal, lookup: { url: source.url, shopId: shop.shopId, reviewId: review.reviewId } });
-    if (!found) return { state: "ineligible" };
+    const found = await readReviews(source, { browser, signal, includeReview: true,
+      lookup: { shopId: shop.shopId, reviewId: review.reviewId, position } });
+    if (!found.reviews.length) return { state: "ineligible", reason: "not_found", scannedList: found.scannedList };
     ready = await run(null);
   }
   if (ready.state === "blocked") throw publishError(ready.message);
-  if (ready.state === "missing") throw publishError("未能核对已定位的评价行，请检查店铺页面。");
   if (ready.state !== "ready") return ready;
   await beforeSubmit();
   return run(text);

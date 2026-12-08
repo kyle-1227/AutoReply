@@ -165,7 +165,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
     if (message.type === "HELLO") {
       const identity = panelIdentity(sender, message, true);
-      const snapshot = await coordinator.open(identity.tabId, identity.windowId);
+      const snapshot = await coordinator.open(identity.tabId, identity.windowId, { refresh: message.refresh === true });
       void coordinator.checkComponent();
       return { snapshot };
     }
@@ -180,7 +180,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return coordinator.products(context, message.action, message.payload || {});
     }
     if (message.command === "READ_REVIEWS") return { snapshot: await coordinator.read(context.id, context.taskId, context.bindingRevision) };
-    const commands = ["GET_STATE", "START", "PAUSE", "END", "ADD", "SAMPLES", "MANUAL", "ATTACHMENTS", "REMOVE", "CLEAR", "RETRY_FAILED", "DRAFT", "PRODUCT_DRAFT", "IMPORT_LEGACY", "RESTORE_RECORD"];
+    const commands = ["GET_STATE", "START", "PAUSE", "END", "ADD", "SAMPLES", "MANUAL", "ATTACHMENTS", "REMOVE", "CLEAR", "RETRY_FAILED", "DRAFT", "PRODUCT_DRAFT", "IMPORT_LEGACY"];
     if (!commands.includes(message.command)) throw new Error("无法识别这个操作。");
     return { snapshot: await coordinator.command(context.id, context.taskId, message.command, message.payload, context.bindingRevision) };
   };

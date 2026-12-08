@@ -1,17 +1,19 @@
 import { BINDINGS_KEY, RETENTION_MS, counts, isActive, holdsWindow } from "./model.js";
 import { TaskRunner } from "./task-runner.js";
-import { WorkspaceStore, createRecord } from "./workspace-store.js";
+import { WorkspaceStore, createRecord, taskShop } from "./workspace-store.js";
 import { createQueue } from "./queue.js";
 import { readReviews, readShopSource, isReviewPage } from "./review-reader.js";
 import { publicationKey, publishReply } from "./review-publisher.js";
 import { generateReply, NativeClient } from "./native-client.js";
-import { ProductCatalog, catalogKey, productDocument } from "./product-catalog.js";
+import { ProductCatalog, catalogKey, productDocument, shopKey } from "./product-catalog.js";
+import { readProductLinks } from "./product-reader.js";
 import { CostStore } from "./cost-store.js";
 import { COST_TRACKING_VERSION } from "./protocol.js";
 import { CATEGORY_RULES_VERSION, categoryIds } from "./categories.js";
 
 export const ordinaryPage = tab => Number.isInteger(tab?.id) && /^https?:\/\//.test(tab.url || "");
 export const panelPath = tab => `panel.html?tabId=${tab.id}&windowId=${tab.windowId}`;
+const ratingReady = tab => isReviewPage(tab?.url) && tab.status === "complete" && !tab.discarded && !tab.frozen;
 
 /** Owns task identity and window locks; TaskRunner owns only a single queue. */
 export class TaskCoordinator {
@@ -19,6 +21,7 @@ export class TaskCoordinator {
     Object.assign(this, { browser, onChange, onWindowChange, runnerOptions });
     this.store = new WorkspaceStore(browser.storage.local);
     this.catalog = new ProductCatalog(browser.storage.local);
+    this.productLinkScans = new Map();
     this.records = new Map();
     this.runners = new Map();
     this.publishing = new Set();
@@ -48,12 +51,21 @@ export class TaskCoordinator {
 
   async initialize() {
     await this.store.load();
+    const session = (await this.browser.storage.session.get(BINDINGS_KEY))[BINDINGS_KEY];
+    const bindings = await Promise.all((session?.contexts || []).map(async context =>
+      [context, await this.browser.tabs.get(context.tabId).catch(() => null)]));
+    const priorities = new Map();
+    for (const [context, tab] of bindings) {
+      if (!tab || tab.windowId !== context.windowId) continue;
+      const state = this.store.getRecord(context.taskId)?.state;
+      const priority = context.occupied && holdsWindow(state) ? 2 : context.panelOpen && tab.url === context.url ? 1 : 0;
+      if (priority > (priorities.get(context.taskId) || 0)) priorities.set(context.taskId, priority);
+    }
+    await this.store.consolidateShopRecords(priorities);
     await this.costs.load();
     await this.catalog.load();
-    for (const record of Object.values(this.store.data.records)) this.records.set(record.id, record);
-    const session = (await this.browser.storage.session.get(BINDINGS_KEY))[BINDINGS_KEY];
-    for (const context of session?.contexts || []) {
-      const tab = await this.browser.tabs.get(context.tabId).catch(() => null);
+    for (const record of Object.values(this.store.data.records)) this.records.set(record.id, structuredClone(record));
+    for (const [context, tab] of bindings) {
       const record = this.records.get(context.taskId);
       if (!tab || tab.windowId !== context.windowId) {
         if (context.occupied && record) {
@@ -64,8 +76,16 @@ export class TaskCoordinator {
       }
       context.showFloating = Boolean(context.showFloating || context.showCompleted);
       delete context.showCompleted;
+      delete context.shopSource;
+      for (const [url, id] of Object.entries(context.preparations || {})) {
+        if (!this.records.has(id) || taskShop(this.records.get(id))) delete context.preparations[url];
+      }
       this.contexts.set(context.id, context);
       context.occupied = Boolean(context.occupied && record && holdsWindow(record.state));
+    }
+    for (const [context, tab] of bindings) {
+      if (!this.contexts.has(context.id)) continue;
+      const record = this.records.get(context.taskId);
       if (!context.occupied) await this.selectPage(context, tab);
       else this.observePage(context, tab);
       if (context.occupied && !context.sourceAway && tab.status === "loading" && record.state.status === "running") record.state.status = "recovering";
@@ -89,19 +109,22 @@ export class TaskCoordinator {
         load: async () => structuredClone(this.records.get(taskId).state),
         save: async state => {
           const record = this.records.get(taskId);
-          record.state = state;
-          record.updatedAt = Date.now();
-          record.expiresAt = await this.store.saveRecord(record);
+          const next = { ...record, state, updatedAt: Date.now(), shopSource: taskShop(record) || state.reviewSource };
+          next.expiresAt = await this.store.saveRecord(next);
+          Object.assign(record, { state, updatedAt: next.updatedAt, expiresAt: next.expiresAt, shopSource: next.shopSource });
         },
         onChange: () => {
           if (!this.restoring) this.enqueue(() => this.changed(taskId)).catch(console.error);
         },
         canProcess: () => this.checkSource(taskId),
         canRead: () => this.checkReadSource(taskId),
-        readReviews: options => {
+        readReviews: async options => {
           const context = this.contextForTask(taskId);
           if (!context) throw new Error("评价来源页已失效。");
-          return (this.runnerOptions.readReviews || readReviews)(context, { browser: this.browser, ...options });
+          const source = taskShop(this.records.get(taskId)) || context.shopSource;
+          const batch = await (this.runnerOptions.readReviews || readReviews)(context, { browser: this.browser, ...options });
+          if (source && shopKey(batch.source) !== shopKey(source)) throw new Error("评价来源店铺已改变，请回到原评价页。");
+          return batch;
         },
         controlRun: async (payload, signal) => {
           if (this.runnerOptions.controlRun) return this.runnerOptions.controlRun(payload, signal);
@@ -133,9 +156,10 @@ export class TaskCoordinator {
     if (!context?.occupied || !key || key !== publicationKey({ ...review, source })) {
       throw Object.assign(new Error("回复所属店铺与当前任务不一致，已停止发布。"), { code: "PUBLISH_FAILED" });
     }
-    const attempted = [...this.records].some(([id, { state }]) => id !== taskId && state.reviews.some(item =>
-      (item.status === "replied" || ["dispatching", "uncertain"].includes(item.publishState)) && publicationKey(item) === key));
-    if (this.publishing.has(key) || attempted) return { state: "duplicate" };
+    const guards = this.records.get(taskId)?.publicationGuards;
+    const prior = guards && Object.hasOwn(guards, review.platformReview.reviewId) && guards[review.platformReview.reviewId];
+    if (prior === "replied") return { state: "ineligible", reason: "already_replied" };
+    if (prior === "uncertain" || this.publishing.has(key)) return { state: "duplicate" };
     this.publishing.add(key);
     try {
       return await (this.runnerOptions.publishReply || publishReply)(context, review, { browser: this.browser, ...options });
@@ -144,8 +168,31 @@ export class TaskCoordinator {
 
   contextForTask(taskId) { return this.contexts.values().find(item => item.taskId === taskId); }
   contextForTab(tabId) { return this.contexts.values().find(item => item.tabId === tabId); }
-  catalogSource(context) { return this.runner(context.taskId).state.reviewSource || context.catalogSource || null; }
+  catalogSource(context) { return this.runner(context.taskId).state.reviewSource || context.catalogSource || context.shopSource || null; }
   owner(windowId) { return this.contexts.values().find(item => item.windowId === windowId && item.occupied); }
+
+  shopOwner(source) {
+    if (!source) return null;
+    const record = this.store.recordForShop(source);
+    const attached = record && this.contextForTask(record.id);
+    if (attached) return attached;
+    const key = shopKey(source);
+    return this.contexts.values().find(context => context.shopSource && shopKey(context.shopSource) === key &&
+      this.runners.get(context.taskId)?.work);
+  }
+
+  usesTask(context) {
+    return context?.occupied || Boolean(this.runners.get(context?.taskId)?.work);
+  }
+
+  shopBlocker(context) {
+    const owner = this.shopOwner(context.shopSource);
+    return owner && owner.id !== context.id && this.usesTask(owner) ? owner : null;
+  }
+
+  requireShopAvailable(context) {
+    if (this.shopBlocker(context)) throw new Error("此店铺已有任务在其他评价页使用，请返回原任务页。");
+  }
   floatingContext(windowId) {
     return this.owner(windowId) || this.contexts.values().find(item => item.windowId === windowId && item.showFloating);
   }
@@ -154,9 +201,13 @@ export class TaskCoordinator {
     for (const item of this.contexts.values()) {
       if (item.windowId !== context.windowId) continue;
       item.showFloating = false;
-      if (open) item.panelOpen = false;
+      if (open && item !== context) {
+        item.panelOpen = false;
+        this.cancelProductLinkScan(item.id);
+      }
     }
     context.panelOpen = open;
+    if (!open) this.cancelProductLinkScan(context.id);
     context.showFloating = !open && this.runner(context.taskId).state.status !== "ended";
   }
 
@@ -171,6 +222,7 @@ export class TaskCoordinator {
     if (context.observedUrl !== tab.url || (context.pageReady && !ready)) {
       context.bindingRevision++;
       delete context.catalogSource;
+      delete context.shopSource;
     }
     context.observedUrl = tab.url;
     context.pageReady = ready;
@@ -189,34 +241,75 @@ export class TaskCoordinator {
     }
   }
 
-  // One live panel, with independent preparation records for its tab's URLs.
-  async selectPage(context, tab) {
+  shopAt(tab) {
+    return (this.runnerOptions.readShopSource || readShopSource)(
+      { tabId: tab.id, windowId: tab.windowId, url: tab.url }, { browser: this.browser });
+  }
+
+  async selectPreparation(context, tab) {
     context.preparations ??= {};
-    if (context.taskId) context.preparations[context.url] = context.taskId;
-    this.observePage(context, tab);
-    if (context.url !== tab.url) {
-      const previous = this.runners.get(context.taskId);
-      if (previous) { previous.cancelTick(); await previous.commit(); }
-    }
     let record = this.records.get(context.preparations[tab.url]);
     const attached = record && this.contextForTask(record.id);
-    if (!record || record.source.url !== tab.url || (record.expiresAt && record.expiresAt <= Date.now()) ||
+    if (!record || taskShop(record) || record.source.url !== tab.url || (record.expiresAt && record.expiresAt <= Date.now()) ||
         (attached && attached.id !== context.id) || isActive(record.state)) {
       record = createRecord({ url: tab.url, title: tab.title || tab.url });
       await this.store.saveRecord(record);
       this.records.set(record.id, record);
     }
-    if (context.taskId && context.taskId !== record.id && context.url === tab.url) context.bindingRevision++;
-    Object.assign(context, { taskId: record.id, url: tab.url, title: tab.title || tab.url });
     context.preparations[tab.url] = record.id;
+    await this.attachRecord(context, tab, record);
+  }
+
+  async attachRecord(context, tab, record) {
+    if (context.taskId && context.taskId !== record.id && context.url === tab.url) context.bindingRevision++;
+    if (context.taskId !== record.id) context.showFloating = false;
+    Object.assign(context, { taskId: record.id, url: tab.url, title: tab.title || tab.url });
     if (!this.restoring && !this.runners.has(record.id)) await this.runner(record.id).restore();
   }
 
-  async open(tabId, windowId) {
+  async selectPage(context, tab, { takeOver = false, verifiedShop } = {}) {
+    const previousRecord = this.records.get(context.taskId);
+    const previous = this.runners.get(context.taskId);
+    context.preparations ??= {};
+    if (previousRecord && !taskShop(previousRecord)) context.preparations[context.url] ??= previousRecord.id;
+    this.observePage(context, tab);
+    if (context.url !== tab.url && previous) {
+      previous.cancelTick();
+      await previous.commit();
+    }
+    if (!ratingReady(tab) && isReviewPage(tab.url) && context.url === tab.url && taskShop(previousRecord)) return;
+    const revision = context.bindingRevision;
+    const remembered = !takeOver && context.url === tab.url ? context.shopSource : null;
+    const shop = verifiedShop || remembered || (ratingReady(tab) ? await this.shopAt(tab).catch(() => null) : null);
+    const current = revision === context.bindingRevision && context.observedUrl === tab.url;
+    context.shopSource = current ? shop : null;
+    if (context.shopSource && context.catalogSource && shopKey(context.shopSource) !== shopKey(context.catalogSource)) {
+      delete context.catalogSource;
+    }
+    const record = context.shopSource && this.store.recordForShop(context.shopSource);
+    const owner = record && this.contextForTask(record.id);
+    if (!record || (owner && owner !== context && (!takeOver || this.usesTask(owner)))) {
+      await this.selectPreparation(context, tab);
+      return;
+    }
+    if (owner && owner !== context) {
+      this.cancelProductLinkScan(owner.id);
+      await this.selectPreparation(owner, { url: owner.url, title: owner.title });
+    }
+    await this.attachRecord(context, tab, this.records.get(record.id));
+    if (owner && owner !== context && !this.restoring) {
+      this.onChange(this.snapshot(owner.id));
+      if (owner.windowId !== context.windowId) await this.onWindowChange(owner.windowId);
+    }
+  }
+
+  async open(tabId, windowId, { refresh = false } = {}) {
     return this.enqueue(async () => {
+      await this.cleanupRecords();
       const tab = await this.browser.tabs.get(tabId).catch(() => null);
       let context = this.contextForTab(tabId);
       if (!tab || tab.windowId !== windowId || (!ordinaryPage(tab) && !context?.occupied)) throw new Error("请在需要处理的普通网页中打开插件。");
+      if (refresh && context) return this.snapshot(context.id);
       const owner = this.owner(windowId);
       if (owner && owner.tabId !== tabId) return { busy: this.busySummary(owner) };
       if (!context) {
@@ -224,7 +317,7 @@ export class TaskCoordinator {
           title: tab.title || tab.url, occupied: false, panelOpen: false, originalAutoDiscardable: null };
         this.contexts.set(context.id, context);
       }
-      if (!context.occupied) await this.selectPage(context, tab);
+      if (!context.occupied && !this.usesTask(context)) await this.selectPage(context, tab, { takeOver: true });
       else await this.syncBoundPage(context, tab);
       this.setPanelVisibility(context, true);
       await this.saveBindings();
@@ -238,30 +331,23 @@ export class TaskCoordinator {
       title: owner.title, status: this.runner(owner.taskId).state.status, sourceAway: Boolean(owner.sourceAway) };
   }
 
-  history() {
-    const attached = new Set([...this.contexts.values()].map(item => item.taskId));
-    return [...this.records.values()].filter(record => !attached.has(record.id) &&
-      (record.state.reviews.length || record.draft.text || record.productDraft.name || record.productDraft.details))
-      .sort((a, b) => b.updatedAt - a.updatedAt).map(record => ({
-        id: record.id, source: record.source, status: record.state.status, ...counts(record.state), updatedAt: record.updatedAt,
-      }));
-  }
-
   snapshot(contextId) {
     const context = this.contexts.get(contextId);
     if (!context) throw new Error("这个面板已失效，请在目标页面点击插件图标重新打开。");
     const record = this.records.get(context.taskId);
     const owner = this.owner(context.windowId);
+    const shopBlocker = this.shopBlocker(context);
     const runner = this.runner(context.taskId);
     const source = this.catalogSource(context);
     return { contextId, taskId: context.taskId, bindingRevision: context.bindingRevision,
       pageReady: context.pageReady && context.observedUrl === context.url && !context.sourceAway, updating: Boolean(this.updating),
       sourceAway: Boolean(context.sourceAway), state: runner.snapshot(),
       source: { tabId: context.tabId, windowId: context.windowId, url: context.url, title: context.title },
-      bound: context.occupied, valid: true, busy: owner && owner.id !== contextId ? this.busySummary(owner) : null,
+      bound: context.occupied, valid: true, busy: owner && owner.id !== contextId ? this.busySummary(owner)
+        : shopBlocker ? { ...this.busySummary(shopBlocker), sameShop: true } : null,
       draft: structuredClone(record.draft), productDraft: structuredClone(record.productDraft),
       catalogLocked: source ? this.catalogLocked(source) : null,
-      expiresAt: record.expiresAt, history: this.history(), legacyAvailable: this.store.hasLegacy(), component: { ...this.component },
+      expiresAt: record.expiresAt, legacyAvailable: this.store.hasLegacy(), component: { ...this.component },
       costs: this.costs.snapshot(context.taskId, runner.state.reviewSource, runner.state.costEpoch || 0) };
   }
 
@@ -269,6 +355,7 @@ export class TaskCoordinator {
     const context = this.contexts.get(contextId);
     const current = context?.taskId === taskId && (bindingRevision === undefined || context.bindingRevision === bindingRevision);
     const parked = draft && context && Object.values(context.preparations || {}).includes(taskId) &&
+      !taskShop(this.records.get(taskId)) &&
       (!this.contextForTask(taskId) || this.contextForTask(taskId).id === contextId);
     if (!context || !this.records.has(taskId) || (!current && !parked) || bindingRevision > context.bindingRevision) {
       throw new Error("页面或任务归属已改变，请使用当前页面的操作。");
@@ -282,9 +369,11 @@ export class TaskCoordinator {
     if (this.updating && !["GET_STATE", "PAUSE", "DRAFT", "PRODUCT_DRAFT"].includes(name)) throw new Error("正在更新，任务保持暂停，请稍后操作。");
     const draft = name === "DRAFT" || name === "PRODUCT_DRAFT";
     const context = this.require(contextId, taskId, bindingRevision, draft);
+    if (!draft) this.requireShopAvailable(context);
     if (["PAUSE", "END"].includes(name)) this.runner(taskId).cancelTick();
     return this.enqueue(async () => {
       this.require(contextId, taskId, bindingRevision, draft);
+      if (!draft) this.requireShopAvailable(context);
       const runner = this.runner(taskId);
       switch (name) {
         case "START":
@@ -318,15 +407,24 @@ export class TaskCoordinator {
         }
         case "IMPORT_LEGACY": {
           if (context.occupied || runner.state.reviews.length) throw new Error("请在空白且未开始的评价列表中恢复旧版记录。");
+          const legacyShop = taskShop({ state: this.store.legacy });
+          if (legacyShop) {
+            const tab = await this.browser.tabs.get(context.tabId);
+            if (!ratingReady(tab) || tab.url !== context.url) throw new Error("请在旧任务对应的店铺评价页恢复记录。");
+            const source = await this.shopAt(tab);
+            this.require(contextId, taskId, bindingRevision);
+            if (shopKey(source) !== shopKey(legacyShop)) throw new Error("请在旧任务对应的店铺评价页恢复记录。");
+            const existing = this.store.recordForShop(source);
+            if (existing && existing.id !== taskId) throw new Error("此店铺已有任务，请直接使用评价页上的任务。");
+            context.shopSource = source;
+            this.requireShopAvailable(context);
+          }
           const record = await this.store.importLegacy(this.records.get(taskId));
           this.records.set(taskId, record);
           runner.cancelTick();
           await runner.restore({ newBrowserSession: true });
           break;
         }
-        case "RESTORE_RECORD":
-          await this.restoreRecord(context, payload.id);
-          break;
         case "GET_STATE":
           return this.snapshot(contextId);
         default:
@@ -343,14 +441,39 @@ export class TaskCoordinator {
 
   async read(contextId, taskId, bindingRevision) {
     if (this.updating) throw new Error("正在更新，暂时不能读取评价。");
-    this.require(contextId, taskId, bindingRevision);
-    if (!await this.checkReadSource(taskId)) throw new Error("请在已加载完成的店铺评论页读取评价。");
-    this.require(contextId, taskId, bindingRevision);
-    const runner = this.runner(taskId);
-    await runner.read();
-    this.require(contextId, taskId, bindingRevision);
-    this.broadcastWindow(this.contexts.get(contextId).windowId);
-    return this.snapshot(contextId);
+    const job = await this.enqueue(async () => {
+      if (this.updating) throw new Error("正在更新，暂时不能读取评价。");
+      const context = this.require(contextId, taskId, bindingRevision);
+      const revision = context.bindingRevision;
+      const tab = await this.browser.tabs.get(context.tabId).catch(() => null);
+      if (!ratingReady(tab) || tab.url !== context.url || tab.windowId !== context.windowId) {
+        throw new Error("请在已加载完成的店铺评论页读取评价。");
+      }
+      const source = await this.shopAt(tab);
+      this.require(contextId, taskId, revision);
+      if (context.occupied) {
+        const current = taskShop(this.records.get(taskId));
+        if (current && shopKey(current) !== shopKey(source)) throw new Error("店铺已切换，请回到原任务的评价页。");
+      }
+      context.shopSource = source;
+      this.requireShopAvailable(context);
+      if (!context.occupied) await this.selectPage(context, tab, { takeOver: true, verifiedShop: source });
+      const attachedId = context.taskId, attachedRevision = context.bindingRevision;
+      await this.saveBindings();
+      this.require(context.id, attachedId, attachedRevision);
+      if (!context.shopSource || shopKey(context.shopSource) !== shopKey(source)) throw new Error("评价来源页已改变，请重新读取。");
+      const runner = this.runner(attachedId);
+      // Start the read while the owner is selected, then let navigation and Pause proceed.
+      const reading = runner.read();
+      return { taskId: attachedId, revision: attachedRevision, windowId: context.windowId, source, reading };
+    });
+    try {
+      await job.reading;
+      this.require(contextId, job.taskId, job.revision);
+      return this.snapshot(contextId);
+    } finally {
+      this.broadcastWindow(job.windowId, job.source);
+    }
   }
 
   async checkReadSource(taskId) {
@@ -375,6 +498,8 @@ export class TaskCoordinator {
     }
     // Freeze this run's material in memory; it never enters saved task records.
     if (runner.state.mode === "llm") {
+      const source = await this.shopAt(tab);
+      if (shopKey(source) !== shopKey(runner.state.reviewSource)) throw new Error("店铺已切换，请回到原任务的评价页。");
       const catalog = await this.catalog.read(runner.state.reviewSource);
       runner.productSnapshot = catalog.products;
       runner.categorySnapshot = catalog.categoryIds;
@@ -402,24 +527,6 @@ export class TaskCoordinator {
     }
   }
 
-  async restoreRecord(context, recordId) {
-    if (context.occupied) throw new Error("请先结束当前任务，再恢复保存记录。");
-    const record = this.records.get(recordId);
-    if (!record || this.contextForTask(recordId)) throw new Error("这份记录已在其他页面使用，请重新选择。");
-    const tab = await this.browser.tabs.get(context.tabId);
-    if (tab.url !== context.url || tab.windowId !== context.windowId) throw new Error("目标页面已改变，请重新打开插件。");
-    context.taskId = recordId;
-    context.bindingRevision++;
-    context.preparations[context.url] = recordId;
-    context.showFloating = false;
-    record.source = { url: context.url, title: context.title };
-    const runner = this.runner(recordId);
-    runner.cancelTick();
-    await runner.restore({ newBrowserSession: true });
-    await this.saveBindings();
-    this.broadcastAll();
-  }
-
   async release(context, completed = false) {
     context.occupied = false;
     context.sourceAway = false;
@@ -441,17 +548,22 @@ export class TaskCoordinator {
     const runner = this.runner(taskId), state = runner.state;
     if (!isActive(state)) delete runner.productSnapshot;
     if (context.occupied && !holdsWindow(state)) await this.release(context, state.status === "completed");
-    this.broadcastWindow(context.windowId, state.reviewSource);
+    this.broadcastWindow(context.windowId, state.reviewSource || context.shopSource);
     await this.onWindowChange(context.windowId);
   }
 
   broadcastWindow(windowId, source = null) {
     for (const context of this.contexts.values()) {
+      if (!this.records.has(context.taskId)) continue;
       const other = this.catalogSource(context);
       if (context.windowId === windowId || (source && other && catalogKey(source) === catalogKey(other))) this.onChange(this.snapshot(context.id));
     }
   }
-  broadcastAll() { for (const context of this.contexts.values()) this.onChange(this.snapshot(context.id)); }
+  broadcastAll() {
+    for (const context of this.contexts.values()) {
+      if (this.records.has(context.taskId)) this.onChange(this.snapshot(context.id));
+    }
+  }
 
   async checkSource(taskId) {
     const context = this.contextForTask(taskId);
@@ -467,9 +579,13 @@ export class TaskCoordinator {
   tabUpdated(tabId, change, tab) {
     const context = this.contextForTab(tabId);
     if (!context) return Promise.resolve();
+    const returningToPage = !context.pageReady || tab?.url !== context.observedUrl;
     const invalid = !tab || tab.windowId !== context.windowId || (change.url || tab.url) !== context.url;
     const loading = change.status === "loading" || tab?.discarded || tab?.frozen;
     if (invalid || loading) this.runner(context.taskId).cancelTick();
+    if (loading || !tab || tab.windowId !== context.windowId || (change.url || tab.url) !== (context.observedUrl ?? context.url)) {
+      this.cancelProductLinkScan(context.id);
+    }
     const departed = context.occupied && tab && (change.url || tab.url) !== context.url;
     if (tab && tab.windowId === context.windowId) this.observePage(context, tab);
     return this.enqueue(async () => {
@@ -481,7 +597,7 @@ export class TaskCoordinator {
         if (context.occupied) await this.syncBoundPage(context, latest, { departed, loading });
         else {
           if (invalid || loading) await this.runner(context.taskId).commit();
-          await this.selectPage(context, latest);
+          await this.selectPage(context, latest, { takeOver: context.panelOpen && returningToPage && ratingReady(latest) });
         }
         await this.saveBindings();
         this.onChange(this.snapshot(context.id));
@@ -491,6 +607,7 @@ export class TaskCoordinator {
   }
 
   async detach(context, reason) {
+    this.cancelProductLinkScan(context.id);
     const runner = this.runner(context.taskId);
     runner.cancelTick();
     if (context.occupied) await runner.command(this.updating ? "PAUSE" : "END", { reason: this.updating ? "更新引起的重启，任务已保存。" : reason });
@@ -518,8 +635,14 @@ export class TaskCoordinator {
     return this.enqueue(async () => {
       const context = this.contextForTab(tabId);
       if (!context || context.panelOpen === open) return;
+      const owner = this.owner(context.windowId);
+      if (open && !this.usesTask(context) && !owner) {
+        const tab = await this.browser.tabs.get(tabId).catch(() => null);
+        if (ratingReady(tab) && tab.windowId === context.windowId) await this.selectPage(context, tab, { takeOver: true });
+      }
       this.setPanelVisibility(context, open);
       await this.saveBindings();
+      if (open) this.onChange(this.snapshot(context.id));
       await this.onWindowChange(context.windowId);
     });
   }
@@ -527,6 +650,35 @@ export class TaskCoordinator {
   catalogLocked(source) {
     return this.runners.values().some(runner => isActive(runner.state) && runner.state.reviewSource &&
       catalogKey(runner.state.reviewSource) === catalogKey(source));
+  }
+
+  cancelProductLinkScan(contextId, id) {
+    const scan = this.productLinkScans.get(contextId);
+    if (scan && (id === undefined || scan.id === id)) scan.controller.abort(new Error("本次商品识别已停止。"));
+  }
+
+  async scanProductLinks(context, { id, shop }) {
+    const { id: contextId, taskId, bindingRevision } = context;
+    const current = this.require(contextId, taskId, bindingRevision);
+    const source = this.catalogSource(current);
+    if (!source || shopKey(source) !== shop) throw new Error("当前店铺已变化，请刷新产品资料后重新识别。");
+    if (this.catalogLocked(source)) throw new Error("当前店铺任务正在运行，请先暂停后关联商品。");
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw new Error("无法识别本次商品读取请求。");
+    const previous = this.productLinkScans.get(contextId);
+    if (previous && !previous.controller.signal.aborted) throw new Error("正在读取本店商品，请稍后。");
+    const scan = { id, controller: new AbortController() };
+    this.productLinkScans.set(contextId, scan);
+    try {
+      const page = { tabId: current.tabId, windowId: current.windowId, url: current.observedUrl ?? current.url };
+      const links = await readProductLinks(page, source, { browser: this.browser, signal: scan.controller.signal });
+      scan.controller.signal.throwIfAborted();
+      const latest = this.require(contextId, taskId, bindingRevision);
+      const latestSource = this.catalogSource(latest);
+      if (!latestSource || shopKey(latestSource) !== shop) throw new Error("当前店铺已变化，请刷新产品资料后重新识别。");
+      return { shop, links };
+    } finally {
+      if (this.productLinkScans.get(contextId) === scan) this.productLinkScans.delete(contextId);
+    }
   }
 
   async checkComponent() {
@@ -570,7 +722,13 @@ export class TaskCoordinator {
   }
 
   products(context, action, payload = {}) {
+    if (action === "CANCEL_LINK_SCAN") {
+      this.require(context.id, context.taskId, context.bindingRevision);
+      if (typeof payload.id === "string") this.cancelProductLinkScan(context.id, payload.id);
+      return Promise.resolve({});
+    }
     if (this.updating && !["LIST", "EXPORT"].includes(action)) throw new Error("正在更新，资料暂时只读。");
+    if (action === "SCAN_LINKS") return this.scanProductLinks(context, payload);
     return this.enqueue(async () => {
       const current = this.require(context.id, context.taskId, context.bindingRevision);
       const previous = this.catalogSource(current);
@@ -608,31 +766,34 @@ export class TaskCoordinator {
     return this.pauseRunners(affected, "店铺资料已从环境同步更新，请确认资料后继续任务。");
   }
 
+  async cleanupRecords() {
+    const working = new Set([...this.runners].filter(([, runner]) => runner.work).map(([id]) => id));
+    const expired = new Set(await this.store.cleanup(Date.now(), working));
+    for (const id of expired) {
+      this.runners.get(id)?.cancelTick();
+      this.runners.delete(id); this.records.delete(id);
+    }
+    if (expired.size) for (const context of [...this.contexts.values()]) {
+      for (const [url, id] of Object.entries(context.preparations || {})) {
+        if (expired.has(id)) delete context.preparations[url];
+      }
+      if (!expired.has(context.taskId)) continue;
+      const tab = await this.browser.tabs.get(context.tabId).catch(() => null);
+      if (!context.occupied && tab && tab.windowId === context.windowId) await this.selectPage(context, tab);
+      else this.contexts.delete(context.id);
+      await this.onWindowChange(context.windowId);
+    }
+    if (expired.size) { await this.saveBindings(); this.broadcastAll(); }
+    for (const record of this.records.values()) {
+      const saved = this.store.getRecord(record.id);
+      if (record.draftUpdatedAt && saved && !saved.draftUpdatedAt) {
+        record.draft = {}; record.productDraft = {}; delete record.draftUpdatedAt;
+      }
+    }
+  }
+
   async wake() {
-    await this.enqueue(async () => {
-      const expired = await this.store.cleanup();
-      for (const id of expired) {
-        this.runners.get(id)?.cancelTick();
-        this.runners.delete(id); this.records.delete(id);
-      }
-      if (expired.length) for (const context of [...this.contexts.values()]) {
-        for (const [url, id] of Object.entries(context.preparations || {})) {
-          if (expired.includes(id)) delete context.preparations[url];
-        }
-        if (!expired.includes(context.taskId)) continue;
-        const tab = await this.browser.tabs.get(context.tabId).catch(() => null);
-        if (!context.occupied && tab && tab.windowId === context.windowId) await this.selectPage(context, tab);
-        else this.contexts.delete(context.id);
-        await this.onWindowChange(context.windowId);
-      }
-      if (expired.length) { await this.saveBindings(); this.broadcastAll(); }
-      for (const record of this.records.values()) {
-        const saved = this.store.data.records[record.id];
-        if (record.draftUpdatedAt && !saved.draftUpdatedAt) {
-          record.draft = {}; record.productDraft = {}; delete record.draftUpdatedAt;
-        }
-      }
-    });
+    await this.enqueue(() => this.cleanupRecords());
     await this.costs.cleanup(this.records.keys());
     await Promise.all([...this.runners.entries()].map(async ([id, runner]) => {
       if (!isActive(runner.state)) {

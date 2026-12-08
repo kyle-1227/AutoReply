@@ -59,17 +59,14 @@ export function counts(task) {
     if (review.status === "pending") result.waiting += 1;
     if (review.status === "replied") result.replied += 1;
     if (review.status === "manual") result.manual += 1;
+    if (review.status === "skipped") result.skipped += 1;
     if (review.status === "generated") result.generated += 1;
     if (review.status === "failed") result.failed += 1;
     return result;
-  }, { total: 0, pending: 0, waiting: 0, replied: 0, generated: 0, manual: 0, failed: 0 });
+  }, { total: 0, pending: 0, waiting: 0, replied: 0, generated: 0, manual: 0, skipped: 0, failed: 0 });
 }
 
-export function readWarning(task) {
-  const p = task?.pagination;
-  if (p?.complete !== false) return "";
-  return `平台显示 ${p.total} 条，已遍历 ${p.page} 页并读取 ${p.readCount} 条有效评价（去重 ${p.rawCount - p.readCount} 条），数量相差 ${Math.abs(p.total - p.readCount)} 条。仅处理已读取评价，不表示平台全部评价已处理。`;
-}
+export const processedCount = totals => totals.replied + totals.generated + totals.manual + totals.skipped;
 
 export function floatingSummary(task, sourceAway = false) {
   const totals = counts(task);
@@ -77,12 +74,11 @@ export function floatingSummary(task, sourceAway = false) {
     revision: task.revision,
     status: task.status,
     sourceAway,
-    completed: totals.replied + totals.generated,
-    total: totals.total - totals.manual,
+    completed: processedCount(totals),
+    total: totals.total,
     manual: totals.manual,
     failed: totals.failed,
     error: Boolean(task.error),
-    warning: Boolean(readWarning(task)),
   };
 }
 

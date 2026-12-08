@@ -4,7 +4,9 @@ import { CATEGORY_SOURCE_NAMES, categoryName } from "./categories.js";
 import { pendingReviews } from "./review-queue.js";
 import { FAILURE_REASONS } from "./review-context.js";
 
-const reviewLabels = { pending: "待处理", failed: "生成失败", generated: "已生成 · 待确认", replied: "模拟已回复", manual: "待人工" };
+const reviewLabels = { pending: "待处理", failed: "生成失败", generated: "已生成 · 待确认", replied: "模拟已回复", manual: "待人工", skipped: "已跳过" };
+const skipReasons = { not_found: "未在本次未回复列表找到该评价", already_replied: "店铺已回复该评价",
+  not_allowed: "平台当前不允许回复", no_button: "未识别到唯一的回复按钮" };
 const groupLabels = { ...reviewLabels, pending: "剩余评价队列" };
 
 let currentPreviewKey = "";
@@ -123,6 +125,10 @@ function reviewCard(review, number, reading = false) {
     reason.append(element("strong", "", "标记原因"), element("span", "", review.manualReason));
     card.append(reason);
   }
+  if (review.status === "skipped" && review.skip) {
+    const { reason, stage, at } = review.skip;
+    card.append(element("p", "review-product", `${stage === "before_publish" ? "发布前" : "生成前"}跳过 · ${skipReasons[reason]} · ${new Date(at).toLocaleString()}`));
+  }
   return card;
 }
 
@@ -169,7 +175,7 @@ function renderLists(state, filter) {
   const expanded = new Set([...$("review-list").querySelectorAll("details[data-review-id][open]")].map(item => item.dataset.reviewId));
   const focused = document.activeElement;
   const focusedReview = focused?.closest("details[data-review-id]")?.dataset.reviewId;
-  const groups = { pending: [], failed: [], generated: [], replied: [], manual: [] };
+  const groups = { pending: [], failed: [], generated: [], replied: [], manual: [], skipped: [] };
   if (filter === "all" || filter === "pending") groups.pending = pendingReviews(state).map(review => ({ review }));
   reviews.forEach((review, index) => {
     if (review.status !== "pending") groups[review.status]?.push({ review, number: index + 1 });
