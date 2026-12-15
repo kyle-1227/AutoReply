@@ -39,6 +39,16 @@ for (const name of files.filter(name => name.endsWith(".js"))) {
   checkExtensionSource(name, source);
   for (const [, id] of source.matchAll(/\$\("([^"]+)"\)/g)) if (!ids.has(id)) throw new Error(`Missing element ${id} used by ${name}.`);
 }
+// A panel action must also be accepted by the service worker before it reaches the coordinator.
+const background = scripts.get(join(extension, manifest.background.service_worker));
+const commands = new Set(JSON.parse(background.match(/const commands = (\[[^;]+\]);/)?.[1] || "[]"));
+commands.add("READ_REVIEWS");
+for (const name of ["panel.js", "manual-panel.js", "panel.html"]) {
+  const panel = await readFile(join(extension, name), "utf8");
+  for (const [, action] of panel.matchAll(/(?:\b(?:command|act)\(|data-command=)"([A-Z_]+)"/g)) {
+    if (!commands.has(action)) throw new Error(`Panel command ${action} in ${name} is missing from the background dispatcher.`);
+  }
+}
 for (const name of new Set([manifest.background.service_worker, manifest.side_panel.default_path,
   ...Object.values(manifest.icons), "floating.js", "busy.html", ...references])) {
   await access(join(extension, name));

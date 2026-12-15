@@ -4,6 +4,8 @@ import { ReplyService } from "./service.js";
 import { DEFAULT_SETTINGS } from "./reply-generator.js";
 import { APP_VERSION, PROTOCOL_VERSION, COST_TRACKING_VERSION, MAX_MESSAGE_BYTES } from "../extension/protocol.js";
 import { Credentials } from "./credentials.js";
+import { LibreTranslator } from "./libre-translator.js";
+import { TRANSLATION_VERSION } from "../extension/translation-protocol.js";
 import { isActive } from "../extension/model.js";
 import { CostTracker } from "./cost-tracker.js";
 import { CATEGORY_RULES_VERSION } from "../extension/categories.js";
@@ -13,12 +15,22 @@ import { UPDATE_FIELDS, UPDATE_VERSION } from "../extension/update-protocol.js";
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status, code: "INPUT_INVALID" }); };
 
-export function dispatch(service, command, payload, credentials = null) {
+export function dispatch(service, command, payload, credentials = null, translator = null) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail("请求参数格式无效。");
   if (command === "health") return { protocolVersion: PROTOCOL_VERSION, componentVersion: APP_VERSION,
-    hasModelKey: Boolean(service.settings.apiKey), canSaveKey: Boolean(credentials),
+    translationVersion: translator ? TRANSLATION_VERSION : 0,
+    manualVersion: 2, hasModelKey: Boolean(service.settings.apiKey), canSaveKey: Boolean(credentials),
     costTrackingVersion: service.costs ? COST_TRACKING_VERSION : 0, costSessionId: service.costs?.sessionId || null,
     categoryRulesVersion: CATEGORY_RULES_VERSION, promptVersion: DEFAULT_PROMPT.version, updateProtocolVersion: service.updates ? UPDATE_VERSION : 0 };
+  if (command === "translate_status" || command === "translate_configure" || command === "translate_preview") {
+    if (!translator) fail("请同步更新扩展和本机组件后使用中文翻译。", 409);
+    const fields = command === "translate_configure" ? ["port"] :
+      command === "translate_preview" ? ["text", "sourceLanguage"] : [];
+    if (Object.keys(payload).some(key => !fields.includes(key))) fail("翻译请求参数无效。");
+    if (command === "translate_status") return translator.status();
+    if (command === "translate_configure") return translator.save(payload);
+    return translator.preview(payload);
+  }
   if (Object.hasOwn(UPDATE_FIELDS, command)) {
     if (!service.updates) fail("请先安装支持一键更新的配套组件。");
     if (Object.keys(payload).some(key => !UPDATE_FIELDS[command].includes(key))) fail("更新操作包含不支持的参数。");
@@ -39,8 +51,14 @@ export function dispatch(service, command, payload, credentials = null) {
     return service.control(taskId, input);
   }
   if (command === "heartbeat") return service.heartbeat(taskId, input.generation);
+  if (command === "manual_generate") {
+    const fields = ["requestId", "source", "costRoundId", "categoryIds", "review", "product", "notes", "category", "reason"];
+    if (Object.keys(input).some(key => !fields.includes(key))) fail("人工辅助请求包含不支持的参数。");
+    return service.submitManual(taskId, input);
+  }
+  if (command === "manual_cancel") return service.cancelManual(taskId, input.requestId);
   if (command === "generate") {
-    if (Object.keys(input).some(key => !["generation", "review", "product"].includes(key))) fail("生成只接受评价、当前商品资料和执行代次。");
+    if (Object.keys(input).some(key => !["generation", "review", "product", "retryId"].includes(key))) fail("生成只接受评价、当前商品资料、执行代次和重试标识。");
     return service.submit(taskId, input);
   }
   if (command === "operation" && /^[a-f0-9]{64}$/.test(input.operationId || "")) return service.operation(input.operationId, taskId);
@@ -48,7 +66,7 @@ export function dispatch(service, command, payload, credentials = null) {
 }
 
 // Each stdout write is one complete frame. No logs or credentials enter stdout.
-export function startHost(service, { input = process.stdin, output = process.stdout, credentials = null, updateRoot, updateOptions = {} } = {}) {
+export function startHost(service, { input = process.stdin, output = process.stdout, credentials = null, translator = null, updateRoot, updateOptions = {} } = {}) {
   let buffer = Buffer.alloc(0), closed = false;
   const timer = setInterval(() => service.cleanup(), 60000);
   const close = () => {
@@ -69,20 +87,36 @@ export function startHost(service, { input = process.stdin, output = process.std
   if (updateRoot) service.updates = new UpdateService({ root: updateRoot, send, prepare: () => {
     for (const run of service.runs.values()) { service.cancelCalls(run); run.status = "paused"; }
   }, ...updateOptions });
+  // A cancellation can arrive while a previous frame is still loading credentials.
+  const preparingManual = new Set();
   const handle = async message => {
     const requestId = message?.requestId;
     try {
       if (typeof requestId !== "string" || requestId.length > 100) fail("请求标识无效。");
+      if (message.command === "manual_generate") preparingManual.add(message);
+      let cancelled = false;
+      if (message.command === "manual_cancel") {
+        for (const pending of preparingManual) {
+          if (pending.payload?.taskId === message.payload?.taskId && pending.payload?.requestId === message.payload?.requestId) {
+            preparingManual.delete(pending);
+            cancelled = true;
+          }
+        }
+      }
       await service.updates?.ready;
-      if (service.updates && (message.command === "generate" || message.command === "credentials" || message.command === "control" && message.payload?.status === "running") && await service.updates.blocked()) fail("正在更新，任务保持暂停，请在更新完成后继续。", 409);
-      if (credentials && ["health", "control", "generate", "cost_reconcile"].includes(message.command)) await credentials.refresh(service.settings);
-      const data = await dispatch(service, message.command, message.payload, credentials);
-      send({ requestId, ok: true, data });
+      if (service.updates && (["generate", "manual_generate", "translate_configure", "translate_preview"].includes(message.command) || message.command === "credentials" || message.command === "control" && message.payload?.status === "running") && await service.updates.blocked()) fail("正在更新，任务保持暂停，请在更新完成后继续。", 409);
+      if (credentials && ["health", "control", "generate", "manual_generate", "cost_reconcile"].includes(message.command)) await credentials.refresh(service.settings);
+      if (closed) return;
+      if (message.command === "manual_generate" && !preparingManual.delete(message)) {
+        return send({ requestId, ok: true, data: { status: "cancelled" } });
+      }
+      const data = await dispatch(service, message.command, message.payload, credentials, translator);
+      send({ requestId, ok: true, data: cancelled ? { cancelled: true } : data });
     } catch (error) {
       const status = error.status || 500;
       send({ requestId, ok: false, error: { status, code: error.code || "COMPONENT_ERROR",
         message: status === 500 ? "本机处理失败。" : error.message } });
-    }
+    } finally { preparingManual.delete(message); }
   };
   function receive(chunk) {
     buffer = Buffer.concat([buffer, chunk]);
@@ -104,8 +138,10 @@ export function startHost(service, { input = process.stdin, output = process.std
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const service = new ReplyService({ settings: { ...DEFAULT_SETTINGS } });
-  const credentials = new Credentials(fileURLToPath(new URL("..", import.meta.url)));
-  const close = startHost(service, { credentials, ...(process.env.AUTOREPLY_UPDATE_HEALTH === "1" ? {} : { updateRoot: fileURLToPath(new URL("..", import.meta.url)) }) });
+  const directory = fileURLToPath(new URL("..", import.meta.url));
+  const credentials = new Credentials(directory);
+  const translator = new LibreTranslator(directory);
+  const close = startHost(service, { credentials, translator, ...(process.env.AUTOREPLY_UPDATE_HEALTH === "1" ? {} : { updateRoot: fileURLToPath(new URL("..", import.meta.url)) }) });
   process.once("SIGTERM", () => { close(); process.exit(0); });
   process.once("SIGINT", () => { close(); process.exit(0); });
 }

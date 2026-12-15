@@ -21,12 +21,15 @@ function reasonCode(error, status) {
 }
 const requestId = response => typeof response?.id === "string" && /^gen-[\w-]{1,190}$/.test(response.id) ? response.id : null;
 
-export async function generateReply(review, { source, products, categoryIds = [], settings, signal, onStateChange, costs } = {}) {
+export async function generateReply(review, { source, products, categoryIds = [], settings, signal, onStateChange, costs, assistance = null } = {}) {
   if (!settings.apiKey) throw Object.assign(new Error("后端未配置 OPENROUTER_API_KEY。"), { code: "KEY_MISSING" });
   signal?.throwIfAborted();
+  const empty = input => !input.text.trim() && !input.attachments.length && input.rating === null;
+  const skip = () => ({ result: { decision: "skip", replyText: "", reason: "media_unavailable", usedFactIds: [] }, record: {} });
+  if (empty(review) && (review.imageOmitted || review.videoOmitted)) return skip();
   const productContext = getProductContext({ products, product: review.product });
   const video = review.attachments.some(item => item.kind === "video"), primary = video ? settings.videoModel : settings.model;
-  const primaryRequest = buildLlmRequest({ review, source, model: primary, productContext, categoryIds, structuredOutputs: settings.structuredOutputs });
+  const primaryRequest = buildLlmRequest({ assistance, review, source, model: primary, productContext, categoryIds, structuredOutputs: settings.structuredOutputs });
   const routing = video ? { primaryModel: primary, fallbackModel: null, videoOmitted: false, trigger: null, attempts: [] } : null;
   const record = (model, response, request) => ({ model, promptVersion: DEFAULT_PROMPT.version, contextKey: request.contextKey,
     categoryId: request.category.id, categorySource: request.category.source,
@@ -37,7 +40,7 @@ export async function generateReply(review, { source, products, categoryIds = []
   async function attempt(model, request, stage) {
     signal?.throwIfAborted();
     const call = createLlmCall({ apiKey: settings.apiKey, model, messages: request.messages, parameters: request.parameters, signal, costs }, {
-      maxAttempts: video ? 1 : undefined,
+      maxAttempts: video || assistance ? 1 : undefined,
       onStateChange: state => { if (state.status !== "cancelled") onStateChange?.({ ...state, model, stage }); },
     });
     let response;
@@ -54,22 +57,39 @@ export async function generateReply(review, { source, products, categoryIds = []
     } finally { call.cancel(); }
   }
 
-  try { return await attempt(primary, primaryRequest, video ? "video" : "text"); }
+  // Only a media-specific rejection warrants dropping an otherwise valid image.
+  const mediaError = error => error.code === "MEDIA_UNAVAILABLE" || ([400, 413, 415, 422].includes(errorStatus(error)) &&
+    /image|media|video|attachment|unsupported format/i.test(error.message));
+  async function withImages(input, request, model, stage) {
+    try { return await attempt(model, request, stage); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (!input.attachments.length || !mediaError(error)) throw error;
+      const usable = input.attachments.filter(item => !error.message?.includes(item.url));
+      const remaining = { ...input, attachments: usable.length < input.attachments.length ? usable : [], imageOmitted: true };
+      if (empty(remaining)) return skip();
+      const retry = buildLlmRequest({ assistance, review: remaining, source, model, productContext, categoryIds,
+        videoOmitted: video, structuredOutputs: Boolean(request.parameters.response_format) });
+      return withImages(remaining, retry, model, stage);
+    }
+  }
+
+  // Manual assistance is a single paid attempt per click. Keep the prior draft on failure.
+  if (assistance) return attempt(primary, primaryRequest, video ? "video" : "text");
+  if (!video) return withImages(review, primaryRequest, primary, "text");
+  try { return await attempt(primary, primaryRequest, "video"); }
   catch (error) {
     signal?.throwIfAborted();
-    if (!video || !canFallback(error)) throw error;
+    if (!video || (!canFallback(error) && !mediaError(error))) throw error;
     routing.trigger = routing.attempts[0].reasonCode;
     routing.videoOmitted = true;
   }
   const fallbackReview = { ...review, attachments: review.attachments.filter(item => item.kind === "image") };
-  if (!fallbackReview.text.trim() && !fallbackReview.attachments.length) {
-    return { result: { decision: "manual", replyText: "", reason: "视频模型调用失败，评价没有可用文字或图片，请人工查看视频。", usedFactIds: [] },
-      record: record(null, null, primaryRequest) };
-  }
+  if (empty(fallbackReview)) return skip();
   signal?.throwIfAborted();
   routing.fallbackModel = HAIKU_MODEL;
-  const fallbackRequest = buildLlmRequest({ review: fallbackReview, source, model: HAIKU_MODEL, productContext, categoryIds, videoOmitted: true });
-  try { return await attempt(HAIKU_MODEL, fallbackRequest, "haiku"); }
+  const fallbackRequest = buildLlmRequest({ assistance, review: fallbackReview, source, model: HAIKU_MODEL, productContext, categoryIds, videoOmitted: true });
+  try { return await withImages(fallbackReview, fallbackRequest, HAIKU_MODEL, "haiku"); }
   catch (error) {
     signal?.throwIfAborted();
     if (errorStatus(error) === 429 || !canFallback(error)) throw error;

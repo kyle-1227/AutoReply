@@ -128,9 +128,14 @@ export async function publishOnReviewPage(operationId, expectedUrl, shop, review
         }
         try {
           const response = await Reflect.apply(originalFetch, receiver, args);
+          if ([401, 403, 429].includes(response.status)) outcome = blocked("账号权限或平台访问受限，请核对店铺后继续。");
           if (response.ok) {
             void response.clone().json().then(body => {
-              if (typeof body?.code === "number") outcome = { state: body.code === 0 ? "published" : "rejected" };
+              if (typeof body?.code !== "number") return;
+              if (body.code === 0) outcome = { state: "published" };
+              else if ([401, 403, 429].includes(body.code) || /登录|权限|login|permission|unauthoriz|session expired/i.test(body.message || body.msg || ""))
+                outcome = blocked("店铺登录或权限异常，请检查后继续。");
+              else outcome = { state: "rejected" };
             }).catch(() => {});
           }
           return response;
@@ -159,14 +164,17 @@ export async function publishOnReviewPage(operationId, expectedUrl, shop, review
   }
 }
 
-export async function publishReply(context, item, { browser = chrome, signal, beforeSubmit, position = item.listPosition }) {
+export async function publishReply(context, item, { browser = chrome, signal, beforeSubmit, position = item.listPosition, confirmed = null }) {
   const source = { tabId: context.tabId, windowId: context.windowId, url: context.url };
   const review = item.platformReview, shop = item.source, text = item.reply;
   if (!isReviewPage(source.url) || !shop || shop.platform !== "tiktok_shop" ||
       !["MY", "SG"].includes(shop.market) || !/^\d{1,50}$/.test(shop.shopId) ||
       new URL(source.url).hostname !== `seller-${shop.market.toLowerCase()}.tiktok.com` ||
       !review || !/^\d{1,50}$/.test(review.reviewId) || typeof text !== "string" || !text.trim() || text.length > 300 ||
-      item.generationRecord?.result?.decision !== "reply" || item.generationRecord.result.replyText !== text) {
+      (confirmed ? item.status !== "processing" || item.confirmation?.id !== item.id || item.confirmation.version !== confirmed.version ||
+        item.confirmation.text !== text || confirmed.id !== item.id || confirmed.text !== text ||
+        item.handling?.text !== text || item.handling.version !== confirmed.version :
+        item.confirmation || item.generationRecord?.result?.decision !== "reply" || item.generationRecord.result.replyText !== text)) {
     throw publishError("回复或店铺评价身份无效，请核对生成记录。");
   }
   const checkTab = async () => {

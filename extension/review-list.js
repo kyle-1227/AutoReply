@@ -2,10 +2,12 @@ import { $, element, actionButton } from "./ui.js";
 import { renderMedia, mediaKey } from "./media.js";
 import { CATEGORY_SOURCE_NAMES, categoryName } from "./categories.js";
 import { pendingReviews } from "./review-queue.js";
+import { canUndoSkip } from "./model.js";
 import { FAILURE_REASONS } from "./review-context.js";
 
 const reviewLabels = { pending: "待处理", failed: "生成失败", generated: "已生成 · 待确认", replied: "模拟已回复", manual: "待人工", skipped: "已跳过" };
-const skipReasons = { not_found: "未在本次未回复列表找到该评价", already_replied: "店铺已回复该评价",
+const skipReasons = { operator_no_reply: "运营决定无需回复", external: "已在店铺处理", unknown: "未确认上次发布结果，已防止重发",
+  checking: "等待自动核对发布结果", changed: "评价内容已变化", duplicate: "已拦截重复发布", rejected: "平台拒绝本条回复", media_unavailable: "没有可用的评价信息", not_found: "未在本次未回复列表找到该评价", already_replied: "店铺已回复该评价",
   not_allowed: "平台当前不允许回复", no_button: "未识别到唯一的回复按钮" };
 const groupLabels = { ...reviewLabels, pending: "剩余评价队列" };
 
@@ -19,26 +21,31 @@ export function renderReviews(state, pauseRequested = false) {
   renderLists(state, filter);
 }
 
-function renderReply(container, text) {
+function renderReply(container, text, manual = false) {
   container.hidden = !text;
-  if (!text || container.lastElementChild?.textContent === text) return;
+  const label = manual ? "人工确认正文" : "生成回复";
+  if (!text || (container.lastElementChild?.textContent === text && container.firstElementChild?.textContent === label)) return;
   const copy = element("p", "", text);
-  container.replaceChildren(element("span", "field-caption", "生成回复"), copy);
+  container.replaceChildren(element("span", "field-caption", label), copy);
 }
 
 function renderCurrent(state, pauseRequested, filter) {
   const current = state.reviews.find(review => review.id === state.currentId);
-  $("current-card").hidden = !current || pauseRequested || !["all", "pending"].includes(filter);
+  $("current-card").hidden = !current || pauseRequested || (filter !== "all" && filter !== (current?.confirmation ? "approved" : "pending"));
   if ($("current-card").hidden) $("current-media").querySelectorAll("video").forEach(video => video.pause());
   if (!current) {
     if (currentPreviewKey) renderMedia($("current-media"), []);
     currentPreviewKey = "";
     return;
   }
-  $("current-text").textContent = current.text || "这是一条仅包含图片／视频的评价。";
+  const withdraw = $("current-withdraw");
+  withdraw.hidden = !current.confirmation || current.publishState === "dispatching";
+  withdraw.dataset.id = current.id;
+  withdraw.dataset.version = current.confirmation?.version ?? "";
+  $("current-text").textContent = reviewText(current);
   $("current-product").textContent = productDescription(current);
   $("current-product").hidden = !current.platformReview;
-  renderReply($("current-reply-box"), current.reply);
+  renderReply($("current-reply-box"), current.reply, Boolean(current.confirmation));
   $("current-media-button").hidden = !current.attachments.length;
   $("current-media-button").dataset.id = current.id;
   const key = `${current.id}:${mediaKey(current.attachments)}`;
@@ -53,9 +60,15 @@ function productDescription(review) {
   return input ? [input.rating === null ? "评分未知" : `${input.rating} 星`, input.product.title, input.product.variant].filter(Boolean).join(" · ") : "";
 }
 
+function reviewText(review) {
+  if (review.text) return review.text;
+  if (review.attachments.length) return "仅图片或视频评价";
+  return review.platformReview?.rating ? "仅评分评价" : "无文字评价";
+}
+
 function statusBadge(review) {
   const { status } = review;
-  const label = status === "replied" && review.platformReview ? "已发布"
+  const label = status === "approved" ? "人工已确认 · 待发布" : status === "replied" && review.platformReview ? "已发布"
     : review.publishState === "uncertain" ? "发布待核对" : reviewLabels[status];
   const badge = element("span", "badge", label);
   badge.dataset.status = status;
@@ -85,7 +98,7 @@ function reviewCard(review, number, reading = false) {
   }
   // Pending queue items already show their full text in the expanded summary.
   if (number !== undefined || review.status !== "pending") {
-    const text = element("p", "review-text", review.text || "仅图片／视频评价");
+    const text = element("p", "review-text", reviewText(review));
     card.append(text);
   }
   const actions = element("div", "card-actions");
@@ -102,10 +115,17 @@ function reviewCard(review, number, reading = false) {
     buttons.append(actionButton("转人工", "manual", review.id), actionButton("移除", "remove", review.id));
     actions.append(buttons);
   }
+  if (review.status === "approved") {
+    const withdraw = actionButton("撤回到待人工", "withdraw", review.id);
+    withdraw.dataset.version = review.confirmation.version;
+    actions.append(withdraw);
+  }
+  if (canUndoSkip(review)) actions.append(actionButton("撤销跳过", "undo-skip", review.id));
+  if (review.status === "manual") actions.append(actionButton("立即处理", "handle", review.id));
   if (actions.childElementCount) card.append(actions);
   if (review.reply) {
     const reply = element("div", "reply-box");
-    renderReply(reply, review.reply);
+    renderReply(reply, review.reply, Boolean(review.replySource && review.replySource !== "automatic"));
     card.append(reply);
   }
   if (review.generationRecord) {
@@ -127,7 +147,9 @@ function reviewCard(review, number, reading = false) {
   }
   if (review.status === "skipped" && review.skip) {
     const { reason, stage, at } = review.skip;
-    card.append(element("p", "review-product", `${stage === "before_publish" ? "发布前" : "生成前"}跳过 · ${skipReasons[reason]} · ${new Date(at).toLocaleString()}`));
+    const decision = ["operator_no_reply", "external", "unknown", "checking"].includes(reason)
+      ? "" : (stage === "before_publish" ? "发布前跳过 · " : "生成前跳过 · ");
+    card.append(element("p", "review-product", `${decision}${skipReasons[reason] || "评价暂不可处理"} · ${new Date(at).toLocaleString()}`));
   }
   return card;
 }
@@ -139,10 +161,11 @@ function queueItem(review, number, open, reading) {
   item.open = open;
   const summary = element("summary", "review-summary");
   const copy = element("span", "queue-copy");
-  const snippet = element("span", "review-snippet", review.text || "仅图片／视频评价");
+  const snippet = element("span", "review-snippet", reviewText(review));
   if (review.status !== "pending") {
     const meta = element("span", "review-meta");
-    meta.append(statusBadge(review), element("span", "review-number", `评价 ${String(number).padStart(2, "0")}`));
+    meta.append(statusBadge(review));
+    if (number !== undefined) meta.append(element("span", "review-number", `评价 ${String(number).padStart(2, "0")}`));
     copy.append(meta);
   }
   copy.append(snippet);
@@ -169,21 +192,24 @@ function queueItem(review, number, open, reading) {
 
 function renderLists(state, filter) {
   const { reviews } = state;
-  const key = JSON.stringify([filter, reviews, state.queueCursor, state.reading, state.mode]);
+  // Draft keystrokes change the detail editor only. Avoid rebuilding the whole queue.
+  const key = JSON.stringify([filter, reviews, state.queueCursor, state.reading, state.mode],
+    (key, value) => key === "handling" ? undefined : value);
   if (key === renderedListKey) return; // Keep focus and disclosure state on unchanged snapshots.
   renderedListKey = key;
   const expanded = new Set([...$("review-list").querySelectorAll("details[data-review-id][open]")].map(item => item.dataset.reviewId));
   const focused = document.activeElement;
   const focusedReview = focused?.closest("details[data-review-id]")?.dataset.reviewId;
   const groups = { pending: [], failed: [], generated: [], replied: [], manual: [], skipped: [] };
-  if (filter === "all" || filter === "pending") groups.pending = pendingReviews(state).map(review => ({ review }));
+  if (["all", "pending", "approved"].includes(filter)) groups.pending = pendingReviews(state)
+    .filter(review => filter === "all" || review.status === filter).map(review => ({ review }));
   reviews.forEach((review, index) => {
     if (review.status !== "pending") groups[review.status]?.push({ review, number: index + 1 });
   });
   const sections = [];
   for (const [status, baseLabel] of Object.entries(groupLabels)) {
-    const label = status === "replied" && state.mode === "llm" ? "已发布" : baseLabel;
-    if (filter !== "all" && filter !== status) continue;
+    const label = filter === "approved" ? "人工待发布" : status === "replied" && state.mode === "llm" ? "已发布" : baseLabel;
+    if (filter !== "all" && filter !== status && !(filter === "approved" && status === "pending")) continue;
     const items = groups[status];
     if (filter === "all" && status !== "pending" && !items.length) continue;
     const section = element("section", "queue-group");
@@ -201,11 +227,20 @@ function renderLists(state, filter) {
     }
     section.append(header);
     if (items.length) section.append(...items.map(({ review, number }) => queueItem(review, number, expanded.has(review.id), state.reading)));
-    else section.append(element("p", "queue-empty", `暂无${status === "pending" ? "待处理" : label}评价`));
+    else section.append(element("p", "queue-empty", `暂无${status === "pending" && filter !== "approved" ? "待处理" : label}评价`));
     sections.push(section);
   }
   $("review-list").replaceChildren(...sections);
-  $("manual-list").replaceChildren(...groups.manual.map(({ review, number }) => reviewCard(review, number)));
+  $("manual-list").replaceChildren(...groups.manual.map(({ review, number }) => {
+    const card = element("article", "review-card"), head = element("div", "card-heading");
+    head.append(element("strong", "", "评价 " + String(number).padStart(3, "0")),
+      element("span", "rating-stars", review.platformReview?.rating ? "★".repeat(review.platformReview.rating) : ""));
+    const button = actionButton("立即处理", "handle", review.id);
+    button.className = "button secondary";
+    card.append(head, element("div", "case-preview review-product", review.platformReview?.product.title || "未关联商品"),
+      element("p", "case-preview", reviewText(review)), element("p", "case-preview reason", review.manualReason), button);
+    return card;
+  }));
   $("manual-empty").hidden = groups.manual.length > 0;
   if (focusedReview) {
     const row = [...$("review-list").querySelectorAll("details[data-review-id]")].find(item => item.dataset.reviewId === focusedReview);

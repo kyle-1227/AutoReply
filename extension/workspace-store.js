@@ -1,4 +1,4 @@
-import { WORKSPACE_KEY, TASK_KEY, DRAFT_KEY, RETENTION_MS, emptyTask, isFinished, holdsWindow, hasFailedReviews } from "./model.js";
+import { WORKSPACE_KEY, TASK_KEY, DRAFT_KEY, RETENTION_MS, emptyTask, isFinished, holdsWindow, hasUnresolved } from "./model.js";
 import { createQueue } from "./queue.js";
 import { shopKey } from "./product-catalog.js";
 
@@ -22,9 +22,32 @@ function rememberPublications(guards, record, slot) {
     if (!source || shopSlot(source) !== slot) continue;
     const id = review.platformReview?.reviewId;
     if (!id) continue;
-    if (["dispatching", "uncertain"].includes(review.publishState)) guards.set(id, "uncertain");
+    if (["dispatching", "checking", "uncertain"].includes(review.publishState)) guards.set(id, "uncertain");
     else if (review.status === "replied" && !guards.has(id)) guards.set(id, "replied");
   }
+}
+
+// Only small, shop-scoped decisions outlive the queue. Never keep buyer text in this index.
+function decisionsFor(data, record, previous) {
+  const source = taskShop(record);
+  if (!source) return data.decisions;
+  const slot = shopSlot(source), saved = new Map(Object.entries(data.decisions?.[slot] || {}));
+  rememberPublications(saved, record, slot);
+  const old = new Map((previous?.state.reviews || []).map(item => [item.id, item]));
+  for (const review of record.state.reviews || []) {
+    const id = review.platformReview?.reviewId;
+    if (!id || !recognizedShop(review.source) || shopSlot(review.source) !== slot) continue;
+    const prior = old.get(review.id);
+    if (["dispatching", "checking"].includes(prior?.publishState) &&
+        !["dispatching", "checking"].includes(review.publishState) && review.skip?.reason !== "unknown") saved.delete(id);
+    if (review.status === "replied") saved.set(id, "replied");
+    else if (["dispatching", "checking", "uncertain"].includes(review.publishState)) saved.set(id, "uncertain");
+    else if (review.status === "skipped") {
+      if (!["uncertain", "replied"].includes(saved.get(id))) saved.set(id, "skip:" + (review.skip?.reason || "unavailable"));
+    } else if (prior?.publishState === "checking" ||
+        (prior?.status === "skipped" && saved.get(id)?.startsWith("skip:"))) saved.delete(id);
+  }
+  return { ...data.decisions, [slot]: Object.fromEntries(saved) };
 }
 
 export class WorkspaceStore {
@@ -49,6 +72,13 @@ export class WorkspaceStore {
       await this.storage.set({ [WORKSPACE_KEY]: this.data, [TASK_KEY]: this.legacy || null });
     }
     await this.storage.remove?.(["autoreply.generation.v1", "autoreply.backend.v1"]);
+    if (!this.data.decisions) {
+      const next = { ...this.data, decisions: {} };
+      for (const record of Object.values(next.records)) next.decisions = decisionsFor(next, record);
+      // Write upgrades with consolidation so a failed migration cannot lose a queue.
+      this.data = next;
+      this.decisionsDirty = true;
+    }
     await this.cleanup();
   }
 
@@ -65,6 +95,11 @@ export class WorkspaceStore {
   async persist(next) {
     await this.storage.set({ [WORKSPACE_KEY]: next });
     this.data = next;
+  }
+
+  decision(source, id) {
+    const decisions = this.data.decisions?.[shopSlot(source)];
+    return decisions && Object.hasOwn(decisions, id) ? decisions[id] : null;
   }
 
   recordForShop(source) {
@@ -97,7 +132,10 @@ export class WorkspaceStore {
         records[slot] = { ...winner, shopSource: taskShop(winner), publicationGuards: Object.fromEntries(guards) };
         changed = true;
       }
-      if (changed) await this.persist({ ...this.data, records });
+      if (changed || this.decisionsDirty) {
+        await this.persist({ ...this.data, records });
+        this.decisionsDirty = false;
+      }
     });
   }
 
@@ -117,12 +155,12 @@ export class WorkspaceStore {
     const copy = structuredClone(record);
     return this.enqueue(async () => {
       const previous = this.getRecord(copy.id);
-      if (hasFailedReviews(copy.state) || holdsWindow(copy.state)) { copy.expiresAt = null; delete copy.state.expiresAt; }
-      else if (isFinished(copy.state)) copy.expiresAt = (hasFailedReviews(previous?.state) ? null : copy.state.expiresAt) ||
+      if (hasUnresolved(copy.state) || holdsWindow(copy.state)) { copy.expiresAt = null; delete copy.state.expiresAt; }
+      else if (isFinished(copy.state)) copy.expiresAt = (hasUnresolved(previous?.state) ? null : copy.state.expiresAt) ||
         (isFinished(previous?.state) && previous.expiresAt) || Date.now() + RETENTION_MS;
-      else copy.expiresAt = previous?.state.status === "idle" ? copy.expiresAt : Date.now() + RETENTION_MS;
+      else copy.expiresAt = previous?.state.status === "idle" && copy.expiresAt ? copy.expiresAt : Date.now() + RETENTION_MS;
       this.stripOldPrompts(copy);
-      await this.persist({ ...this.data, records: this.withRecord(copy, previous) });
+      await this.persist({ ...this.data, records: this.withRecord(copy, previous), decisions: decisionsFor(this.data, copy, previous) });
       return copy.expiresAt;
     });
   }
@@ -134,7 +172,7 @@ export class WorkspaceStore {
       const next = { ...this.data, records: { ...this.data.records } };
       for (const [slot, saved] of Object.entries(this.data.records)) {
         let record = saved;
-        if ((record.expiresAt || record.state.expiresAt) && hasFailedReviews(record.state)) {
+        if ((record.expiresAt || record.state.expiresAt) && hasUnresolved(record.state)) {
           record = { ...record, expiresAt: null, state: { ...record.state } };
           delete record.state.expiresAt;
           next.records[slot] = record;
@@ -172,7 +210,10 @@ export class WorkspaceStore {
       const saved = await this.storage.get([DRAFT_KEY, "autoreply.product-draft.v1"]);
       const state = structuredClone(this.legacy);
       state.reviews.forEach(review => {
-        if (review.status === "processing") { review.status = "pending"; review.reply = ""; }
+        if (review.status === "processing") {
+          review.status = review.confirmation ? "approved" : "pending";
+          if (!review.confirmation && review.publishState !== "dispatching") review.reply = "";
+        }
       });
       Object.assign(state, { currentId: null, phase: 0, nextStepAt: null, status: "paused", generation: 0, error: "" });
       const imported = { ...record, state, draft: saved[DRAFT_KEY] || {}, productDraft: saved["autoreply.product-draft.v1"] || {} };

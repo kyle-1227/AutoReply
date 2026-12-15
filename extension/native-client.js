@@ -47,9 +47,11 @@ export class NativeClient {
           if (this.port !== port || message.sessionId !== this.costSessionId) return;
           let accepted = true;
           try { await this.onCosts(message); }
-          catch { accepted = false; this.costError = Object.assign(new Error("费用记录无法保存，任务已暂停，未发起新的模型请求。"), { code: "COST_STORAGE_FAILED" }); }
+          catch { accepted = false; }
+          if (this.port !== port) return;
+          if (!accepted) this.costError = Object.assign(new Error("费用记录无法保存，任务已暂停，未发起新的模型请求。"), { code: "COST_STORAGE_FAILED" });
           try { await this.rawRequest("cost_ack", { sessionId: message.sessionId, sequence: message.sequence, taskId: message.taskId, accepted }); }
-          finally { if (!accepted && this.port === port) port.disconnect(); }
+          finally { if (!accepted && this.port === port) this.disconnect(); }
         }).catch(() => {});
         return;
       }
@@ -60,14 +62,16 @@ export class NativeClient {
       else request.reject(Object.assign(new Error(message.error?.message || "本机处理失败。"),
         { code: message.error?.code || "COMPONENT_ERROR", status: message.error?.status }));
     });
-    port.onDisconnect.addListener(() => {
-      const error = this.costError || (this.runtime.lastError ? missingComponent() : componentError("本机组件连接已中断，请确认组件后继续任务。"));
-      if (this.port !== port) return;
-      const sessionId = this.costSessionId;
-      this.port = null; this.healthPromise = null; this.costSessionId = null;
-      for (const request of [...this.pending.values()]) request.reject(error);
-      this.onDisconnect(error, sessionId);
-    });
+    port.onDisconnect.addListener(() => this.releasePort(port, this.runtime.lastError ? missingComponent() : null));
+  }
+
+  releasePort(port, reason) {
+    if (!port || this.port !== port) return;
+    const sessionId = this.costSessionId;
+    const error = this.costError || reason || componentError("本机组件连接已中断，请确认组件后继续任务。");
+    this.port = null; this.healthPromise = null; this.costSessionId = null;
+    for (const request of [...this.pending.values()]) request.reject(error);
+    this.onDisconnect(error, sessionId);
   }
 
   rawRequest(command, payload, signal) {
@@ -82,25 +86,30 @@ export class NativeClient {
         this.pending.delete(requestId); callback(value);
       };
       const abort = () => request.reject(signal.reason);
-      const timeout = command === "credentials" || ["update_check", "update_start", "update_test"].includes(command) ? this.timeoutMs * 4 : this.timeoutMs;
-      const timer = setTimeout(() => request.reject(componentError("本机组件响应超时，请稍后继续。")), timeout);
+      const timeout = ["credentials", "translate_configure", "translate_preview", "translate_status"].includes(command) || ["update_check", "update_start", "update_test"].includes(command) ? this.timeoutMs * 4 : this.timeoutMs;
+      const timer = setTimeout(() => request.reject(Object.assign(componentError("本机组件响应超时，请稍后继续。"), { timedOut: true })), timeout);
       const request = { resolve: finish(resolve), reject: finish(reject) };
       this.pending.set(requestId, request);
       signal?.addEventListener("abort", abort, { once: true });
-      try { this.port.postMessage(message); } catch { request.reject(missingComponent()); }
+      const port = this.port;
+      try { port.postMessage(message); }
+      catch { const error = missingComponent(); request.reject(error); this.releasePort(port, error); }
     });
   }
 
   check(signal) {
     try { signal?.throwIfAborted(); this.connect(); } catch (error) { return Promise.reject(error); }
     if (!this.healthPromise) {
+      const port = this.port;
       const promise = this.rawRequest("health", {}).then(async health => {
+        if (this.port !== port) throw componentError("本机组件连接已更换，请重新检查。");
         if (health?.protocolVersion !== PROTOCOL_VERSION || health?.componentVersion !== APP_VERSION) {
           throw Object.assign(componentError(`本机组件版本不兼容（插件 ${APP_VERSION}，组件 ${health?.componentVersion || "未知"}），请同步更新插件和组件。`),
             { componentVersion: typeof health?.componentVersion === "string" ? health.componentVersion : null });
         }
         this.costSessionId = health.costTrackingVersion === COST_TRACKING_VERSION ? health.costSessionId : null;
         await this.onHealth(health);
+        if (this.port !== port) throw componentError("本机组件连接已更换，请重新检查。");
         return health;
       }).catch(error => { if (this.healthPromise === promise) this.healthPromise = null; throw error; });
       this.healthPromise = promise;
@@ -109,8 +118,10 @@ export class NativeClient {
   }
 
   async request(command, payload, signal) {
-    await this.check(signal);
+    const checked = this.check(signal), port = this.port;
+    await checked;
     signal?.throwIfAborted();
+    if (this.port !== port) throw componentError("本机组件连接已更换，请重新检查。");
     return this.rawRequest(command, payload, signal);
   }
 
@@ -127,19 +138,34 @@ export class NativeClient {
     return this.rawRequest(command, payload);
   }
 
-  disconnect() { this.port?.disconnect(); }
+  disconnect() {
+    const port = this.port;
+    // Locally closing a Chrome port need not fire onDisconnect on this side.
+    try { port?.disconnect(); }
+    finally { this.releasePort(port); }
+  }
 }
 
-export async function generateReply(review, { client, taskId, generation, products, signal, onStateChange }) {
+export async function generateReply(review, { client, taskId, generation, products, signal, onStateChange, manual = null }) {
   const input = review.platformReview || { reviewId: review.id,
     product: { productId: null, skuId: null, title: null, variant: null }, rating: null,
     text: review.text, attachments: review.attachments, platformReply: { count: 0, canReply: true }, modifiedAt: null };
   const product = findProduct(products, input.product);
-  let operation = await client.request("generate", { taskId, generation, review: input, product }, signal);
-  while (operation.status === "pending") {
-    if (operation.callState) onStateChange?.(operation.callState);
-    await waitForDelay(700, signal);
-    operation = await client.request("operation", { taskId, operationId: operation.id }, signal);
+  let operation;
+  try {
+    operation = manual
+      ? await client.request("manual_generate", { taskId, review: input, product, ...manual }, signal)
+      : await client.request("generate", { taskId, generation, review: input, product, ...(review.retryId ? { retryId: review.retryId } : {}) }, signal);
+    while (operation.status === "pending") {
+      if (operation.callState) onStateChange?.(operation.callState);
+      await waitForDelay(700, signal);
+      operation = await client.request("operation", { taskId, operationId: operation.id }, signal);
+    }
+  } catch (error) {
+    if (manual && (signal?.aborted || error?.timedOut) && client.connected !== false) {
+      await client.request("manual_cancel", { taskId, requestId: manual.requestId }).catch(() => {});
+    }
+    throw error;
   }
   signal?.throwIfAborted();
   if (operation.status === "succeeded") return operation.data;

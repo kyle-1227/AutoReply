@@ -108,7 +108,7 @@ export class ExtensionUpdater {
     this.preparing = prepareToken; this.coordinator.updating = true;
     try {
       await this.browser.storage.local.remove("autoreply.update-reloaded.v1");
-      const runners = [...this.coordinator.runners.values()].filter(runner => isActive(runner.state) || runner.work || runner.state.reading);
+      const runners = [...this.coordinator.runners.values()].filter(runner => isActive(runner.state) || runner.work || runner.assistance || runner.state.reading);
       await this.coordinator.pauseRunners(runners, "正在更新插件和组件，任务已保存并暂停。");
       await Promise.all([...this.ports.values()].map(port => new Promise((yes, no) => {
         const finish = error => { clearTimeout(timer); this.waiters.delete(port); error ? no(error) : yes(); };

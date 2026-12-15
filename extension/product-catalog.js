@@ -17,6 +17,9 @@ export const catalogKey = source => CATALOG_PREFIX + shopKey(source);
 
 // One document describes the product, including all its links and optional variant notes.
 export function productDocument(input) {
+  // A JSON number may already have rounded a 19-digit platform ID.
+  const ids = Array.isArray(input?.productIds) ? input.productIds : [input?.productIds];
+  if (ids.some(id => typeof id === "number" && !Number.isSafeInteger(id))) fail("长商品 ID 请以文本保存，避免数字精度丢失。");
   const product = { id: String(input?.id || ""), version: input?.version,
     name: String(input?.name || "").trim(), details: String(input?.details || "").trim(),
     aliases: list(input?.aliases), skuNotes: String(input?.skuNotes || "").trim(), productIds: list(input?.productIds), categoryId: categoryId(input?.categoryId) };
@@ -48,6 +51,12 @@ function oldDocument(product) {
     details: product.details || product.facts?.map(fact => fact.text).join("\n"),
     skuNotes: product.skuNotes || (product.skuFacts || []).map(item => `${item.skuId}: ${item.facts.map(f => f.text).join("; ")}`).join("\n"),
     productIds: product.productIds || (product.binding?.productId ? [product.binding.productId] : []) });
+}
+
+function legacyForShop(item, source) {
+  if (!item || typeof item !== "object") return false;
+  const binding = item.binding;
+  return !binding || (binding.platform === source.platform && (binding.market ?? "MY") === source.market && binding.shopId === source.shopId);
 }
 
 // storage.local belongs to the persistent browser profile, never to a PC backend.
@@ -85,8 +94,8 @@ export class ProductCatalog {
     const key = catalogKey(source);
     const saved = await this.storage.get([key, PRODUCTS_KEY]);
     const catalog = saved[key] || { products: [], revision: 0 };
-    const legacyProducts = (saved[PRODUCTS_KEY] || []).filter(item => !item.binding ||
-      (item.binding.platform === source.platform && item.binding.shopId === source.shopId)).map(({ id, name }) => ({ id, name }));
+    const legacy = Array.isArray(saved[PRODUCTS_KEY]) ? saved[PRODUCTS_KEY] : [];
+    const legacyProducts = legacy.filter(item => legacyForShop(item, source)).map(({ id, name }) => ({ id, name }));
     return { shop: shopKey(source), ...catalog, products: catalog.products.map(productDocument), categoryIds: categoryIds(catalog.categoryIds), legacyProducts };
   }
 
@@ -131,13 +140,15 @@ export class ProductCatalog {
       return this.write(source, catalog, { categoryIds: selected });
     }
     const previous = catalog.products.find(item => item.id === payload.id);
-    let legacy;
+    let remaining;
     if (action === "IMPORT_LEGACY_PRODUCT") {
       const saved = await this.storage.get(PRODUCTS_KEY);
-      legacy = saved[PRODUCTS_KEY] || [];
-      const item = legacy.find(item => item.id === payload.id && catalog.legacyProducts.some(old => old.id === item.id));
+      const legacy = Array.isArray(saved[PRODUCTS_KEY]) ? saved[PRODUCTS_KEY] : [];
+      const [item, duplicate] = legacy.filter(item => legacyForShop(item, source) && item.id === payload.id);
       if (!item) fail("未找到可导入的旧资料。");
+      if (duplicate) fail("有多份旧资料使用同一标识，请先核对，未移除任何资料。");
       payload = oldDocument(item);
+      remaining = legacy.filter(candidate => candidate !== item);
       if (previous && JSON.stringify(productDocument(previous)) !== JSON.stringify(payload)) {
         fail("旧资料与当前档案冲突，请先核对；未覆盖或移除原件。");
       }
@@ -152,6 +163,6 @@ export class ProductCatalog {
       // A repeated legacy import never overwrites an already migrated document.
       products = action === "IMPORT_LEGACY_PRODUCT" && previous ? catalog.products : [...products, product];
     }
-    return this.write(source, catalog, { products }, legacy ? { [PRODUCTS_KEY]: legacy.filter(item => item.id !== payload.id) } : {});
+    return this.write(source, catalog, { products }, remaining ? { [PRODUCTS_KEY]: remaining } : {});
   }
 }

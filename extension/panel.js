@@ -4,6 +4,7 @@ import { initializeProducts } from "./products.js";
 import { $, element, sendMessage } from "./ui.js";
 import { createQueue } from "./queue.js";
 import { isReviewPage } from "./review-reader.js";
+import { manualPanel } from "./manual-panel.js";
 import { renderReviews } from "./review-list.js";
 import { formatCost } from "./cost-store.js";
 import { shopKey } from "./product-catalog.js";
@@ -33,8 +34,10 @@ let manualReviewId = null;
 let mediaReviewId = null;
 let readBusy = false;
 let savingKey = false;
+let suspending = false;
 let latestBindingRevision = 0;
 let switchingPage = false;
+const manual = manualPanel({ command, captureContext, notify, onAction, getState: () => state });
 
 function notify(message) {
   clearTimeout(toastTimer);
@@ -44,7 +47,10 @@ function notify(message) {
 }
 
 function onAction(callback) {
-  return event => Promise.resolve(callback(event)).catch(error => { if (!error.stalePage) notify(error.message); });
+  return async event => {
+    try { await callback(event); }
+    catch (error) { if (!error.stalePage) notify(error.message); }
+  };
 }
 
 function loadDraft(draft = {}) {
@@ -89,6 +95,7 @@ function applySnapshot(next, restoreDraft = false) {
       return;
     }
     if (changedTask) pageMedia.set(context.taskId, { draftAttachments, attachments: state.reviews.flatMap(item => item.attachments), expiresAt: context.expiresAt });
+    if (changedPage || changedTask || changedShop) manual.close();
     context = next;
     state = next.state;
     switchingPage = false;
@@ -160,6 +167,7 @@ async function command(name, payload) {
 }
 
 function switchTab(name, focus = false) {
+  if (name !== activeTab) $(`view-${activeTab}`).querySelectorAll("video").forEach(video => video.pause());
   activeTab = name;
   const productsOpen = productTabs.includes(name);
   if (tabs.includes(name)) lastReviewTab = name;
@@ -177,7 +185,7 @@ function switchTab(name, focus = false) {
 
 function renderAccess() {
   const blocked = Boolean(context?.busy || context?.valid === false);
-  const unavailable = !initialized || switchingPage || context?.updating;
+  const unavailable = !initialized || switchingPage || context?.updating || suspending;
   const reviewPage = isReviewPage(context?.source?.url);
   document.querySelectorAll("[data-initializing]").forEach(node => { node.inert = unavailable; });
   $("context-notice").hidden = !blocked;
@@ -201,7 +209,7 @@ function renderAccess() {
   for (const name of [...tabs, ...productTabs]) $(`view-${name}`).hidden = blocked || name !== activeTab;
   // Keep Pause available while processing; idle forms have their own actions.
   document.querySelector(".control-dock").hidden = blocked ||
-    (["add", ...productTabs].includes(activeTab) && !isActive(state) && !state?.reading);
+    (["add", "manual", ...productTabs].includes(activeTab) && !isActive(state) && !state?.reading);
   if (blocked) {
     $("context-notice-title").textContent = context.busy?.sameShop ? "本店任务已在其他页面打开"
       : context.busy ? "此窗口正在使用" : context.expired ? "记录已自动清理" : "来源页面已改变";
@@ -261,7 +269,9 @@ function taskLabels(running, failed) {
     if (failed) return ["本轮结束 · 有失败", "本轮结束 · 有失败"];
     return [runLabels.completed, "本轮已完成"];
   }
-  return [runLabels[state.status], `${state.status === "paused" ? "继续" : "开始"}${state.mode === "llm" ? "生成并发布" : "演示"}`];
+  const approvalsOnly = state.reviews.some(r => r.status === "approved") && !state.reviews.some(r => r.status === "pending");
+  const operation = approvalsOnly ? "发布定稿" : state.mode === "llm" ? "生成并发布" : "演示";
+  return [runLabels[state.status], `${state.status === "paused" ? "继续" : "开始"}${operation}`];
 }
 
 function render() {
@@ -273,6 +283,7 @@ function render() {
   const [status, action, accessibleAction = action] = taskLabels(running, totals.failed);
   const displayStatus = pauseRequested ? "paused" : state.status;
   $("count-pending").textContent = totals.waiting;
+  $("count-approved").textContent = totals.approved;
   $("count-replied").textContent = totals.replied;
   const replyLabel = state.mode === "llm" ? "已发布" : "模拟已回复";
   $("result-count-label").textContent = replyLabel;
@@ -282,9 +293,7 @@ function render() {
   document.querySelectorAll('[data-command="SAMPLES"]').forEach(button => { button.hidden = state.mode === "llm"; });
   $("count-manual").textContent = totals.manual;
   $("count-skipped").textContent = totals.skipped;
-  $("skipped-stat").hidden = !totals.skipped;
   $("count-failed").textContent = totals.failed;
-  $("failed-stat").hidden = !totals.failed;
   $("failed-filter").hidden = !totals.failed;
   if (!totals.failed && $("review-filter").value === "failed") $("review-filter").value = "all";
   $("manual-tab-count").textContent = totals.manual;
@@ -297,11 +306,11 @@ function render() {
   $("task-content").hidden = totals.total === 0;
   const processed = processedCount(totals);
   $("progress-value").textContent = `${processed}/${totals.total}`;
-  const progress = totals.total ? processed / totals.total : 0;
-  const percent = totals.failed ? Math.floor(progress * 100) : Math.round(progress * 100);
-  $("progress-percent").textContent = `${percent}%`;
-  $("progress-fill").style.transform = `scaleX(${progress})`;
-  $("task-progress").setAttribute("aria-valuenow", String(percent));
+  $("manual-summary").hidden = state.status !== "completed" || !totals.manual;
+  $("manual-summary").textContent = `本轮自动处理已完成，仍有 ${totals.manual} 条待人工评价。`;
+  $("clear-all").hidden = !totals.manual && !totals.approved && !state.reviews.some(r => r.publishState === "checking");
+  $("clear-all").disabled = running;
+  manual.render();
   $("clear-button").disabled = running;
   $("error-banner").hidden = !state.error && !state.endReason;
   $("error-banner").textContent = state.error || state.endReason;
@@ -401,13 +410,16 @@ $("account-dialog").addEventListener("close", () => { $("account-key").value = "
 $("account-dialog").addEventListener("cancel", event => { if (savingKey) event.preventDefault(); });
 $("products-back").addEventListener("click", () => switchTab(lastReviewTab, true));
 $("suspend-button").addEventListener("click", onAction(async () => {
+  if (suspending) return;
   const scope = captureContext();
-  $("suspend-button").disabled = true;
+  suspending = true;
+  renderAccess();
   try {
     await draftWrites;
+    await manual.flush();
     await productEditor?.prepareToClose();
     await scope.request("SUSPEND");
-  } finally { renderAccess(); }
+  } finally { suspending = false; renderAccess(); }
 }));
 const suspendControl = document.querySelector(".suspend-control");
 $("suspend-button").addEventListener("keydown", event => {
@@ -437,6 +449,18 @@ document.addEventListener("click", onAction(async event => {
       switchTab("tasks");
       notify("已添加 3 条演示评价，其中 1 条已标记待人工。");
     } finally { button.disabled = false; }
+  }
+  if (button.dataset.action === "handle") {
+    switchTab("manual");
+    await manual.open(button.dataset.id);
+  }
+  if (button.dataset.action === "withdraw") {
+    await command("WITHDRAW_MANUAL", { id: button.dataset.id, version: Number(button.dataset.version) });
+    notify("已撤回到待人工，原定稿和处理意见已保留。");
+  }
+  if (button.dataset.action === "undo-skip") {
+    await command("UNDO_SKIP", { id: button.dataset.id });
+    notify("已恢复至待处理队列。");
   }
   if (button.dataset.action === "media") showMedia(button.dataset.id);
   if (["retry", "retry-all"].includes(button.dataset.action)) {
@@ -517,6 +541,7 @@ $("drop-zone").addEventListener("drop", event => {
 
 $("review-form").addEventListener("submit", onAction(async event => {
   event.preventDefault();
+  if ($("add-button").disabled) return;
   const text = $("review-text").value.trim();
   if (!text && !draftAttachments.length) {
     $("form-error").textContent = "请填写评价文字，或添加至少一个图片／视频附件。";
@@ -525,6 +550,7 @@ $("review-form").addEventListener("submit", onAction(async event => {
     return;
   }
   $("add-button").disabled = true;
+  $("review-form").inert = true;
   try {
     const manual = $("manual-check").checked;
     await command("ADD", {
@@ -540,7 +566,7 @@ $("review-form").addEventListener("submit", onAction(async event => {
     saveDraft();
     switchTab(manual ? "manual" : "tasks", true);
     notify(manual ? "已加入待人工清单。" : "已加入待处理列表。");
-  } finally { $("add-button").disabled = false; }
+  } finally { $("review-form").inert = false; $("add-button").disabled = false; }
 }));
 
 $("manual-dialog-form").addEventListener("submit", onAction(async event => {
@@ -573,13 +599,20 @@ $("reselect-input").addEventListener("change", onAction(async event => {
   if (added.rejected.length) notify(`已跳过 ${added.rejected.length} 个非图片／视频文件。`);
 }));
 
-$("clear-button").addEventListener("click", onAction(async () => {
-  if (!confirm("清空本机全部评价和生成记录？此操作不会影响店铺。")) return;
-  const attachments = state.reviews.flatMap(review => review.attachments);
-  await command("CLEAR");
+async function clearTask(all) {
+  const retained = state.reviews.filter(r => r.confirmation || r.status === "manual" || r.publishState === "checking");
+  const approved = retained.filter(r => r.confirmation && r.publishState !== "checking").length;
+  const drafts = retained.filter(r => r.status === "manual" && (r.handling?.text || r.handling?.notes)).length;
+  if (!confirm(all ? `确认全部清空？将删除 ${retained.length} 条未解决记录，含 ${drafts} 份人工草稿、${approved} 条待发布定稿。此操作无法撤销。`
+    : `清空本轮队列并重置本次费用？将保留 ${retained.length} 条未解决记录（含 ${approved} 条人工定稿），以及长期跳过和防重发标记。`)) return;
+  await manual.flush();
+  const attachments = state.reviews.filter(r => all || !retained.includes(r)).flatMap(r => r.attachments);
+  await command("CLEAR", { all });
   attachments.forEach(item => releaseFile(item.id));
-  notify("本机记录已清空。");
-}));
+  notify(all ? "任务记录已全部清空。" : "本轮队列已清空。");
+}
+$("clear-button").addEventListener("click", onAction(() => clearTask(false)));
+$("clear-all").addEventListener("click", onAction(() => clearTask(true)));
 
 chrome.runtime.onMessage.addListener(message => {
   if (message.type === "STATE_CHANGED" && context?.contextId === message.snapshot?.contextId) {
@@ -608,7 +641,7 @@ function connectPanel() {
     panelPort.onMessage.addListener(async message => {
       if (message.type !== "UPDATE_FLUSH") return;
       let ok = true;
-      try { await draftWrites; await productEditor?.prepareToClose(); } catch { ok = false; }
+      try { await draftWrites; await manual.flush(); await productEditor?.prepareToClose(); } catch { ok = false; }
       panelPort?.postMessage({ type: "UPDATE_UI_READY", jobId: message.jobId, ok });
     });
     panelPort.onDisconnect.addListener(() => {

@@ -64,8 +64,8 @@ export function renderMedia(container, attachments, onRemove) {
         preview.loading = "lazy";
       }
       preview.addEventListener("error", () => preview.replaceWith(missingPreview(isVideo, true)), { once: true });
-      preview.src = entry.url;
       preview.referrerPolicy = "no-referrer";
+      preview.src = entry.url;
       card.append(preview);
     } else {
       card.append(missingPreview(isVideo));

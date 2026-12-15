@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { compareVersions, version, updateError } from "./update-store.js";
 
@@ -44,10 +44,16 @@ export async function downloadInstaller(asset, destination, onProgress = async (
     for await (const bytes of response.body) {
       size += bytes.length;
       if (size > asset.size) throw updateError("安装包大小超出发布记录，已停止更新。");
-      hash.update(bytes); await file.write(bytes);
+      await file.writeFile(bytes);
+      hash.update(bytes);
       if (size - notified >= 1024 * 1024 || size === asset.size) { notified = size; await onProgress(size); }
     }
+    if (size !== asset.size || hash.digest("hex") !== asset.sha256) throw updateError("安装包 SHA-256 校验失败，未执行安装。");
     await file.sync();
-  } finally { await file.close(); }
-  if (size !== asset.size || hash.digest("hex") !== asset.sha256) throw updateError("安装包 SHA-256 校验失败，未执行安装。");
+  } catch (error) {
+    await file.close().catch(() => {});
+    await unlink(destination).catch(() => {});
+    throw error;
+  }
+  await file.close();
 }

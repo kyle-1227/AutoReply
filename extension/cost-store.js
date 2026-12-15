@@ -156,14 +156,20 @@ export class CostStore {
     const retained = new Set(taskIds);
     return this.change(next => {
       let changed = false;
+      const rows = Object.values(next.attempts);
+      const outstandingRounds = new Set(), outstandingSessions = new Set(), removed = new Set();
+      for (const row of rows) if (row.status !== "settled") {
+        outstandingRounds.add(row.roundId);
+        outstandingSessions.add(row.sessionId);
+      }
       for (const [id, round] of Object.entries(next.rounds)) {
-        const rows = Object.values(next.attempts).filter(row => row.roundId === id);
-        if ((retained.has(round.taskId) && next.current[round.taskId] === id) || rows.some(row => row.status !== "settled")) continue;
-        for (const row of rows) delete next.attempts[row.id];
+        if ((retained.has(round.taskId) && next.current[round.taskId] === id) || outstandingRounds.has(id)) continue;
+        removed.add(id);
         if (next.current[round.taskId] === id) delete next.current[round.taskId];
         delete next.rounds[id]; changed = true;
       }
-      for (const [id, session] of Object.entries(next.sessions)) if (session.closed && !Object.values(next.attempts).some(row => row.sessionId === id && row.status !== "settled")) {
+      for (const row of rows) if (removed.has(row.roundId)) delete next.attempts[row.id];
+      for (const [id, session] of Object.entries(next.sessions)) if (session.closed && !outstandingSessions.has(id)) {
         delete next.sessions[id]; changed = true;
       }
       return changed;

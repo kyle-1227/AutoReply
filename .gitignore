@@ -4,5 +4,8 @@ releases/
 .playwright-cli/
 
 /.env
+/extension.pem
+/extension.crx
+/data/商品资料/
 tests/
 测试资料/

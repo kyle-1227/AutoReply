@@ -1,4 +1,4 @@
-import { $, element, actionButton, downloadJson } from "./ui.js";
+import { $, element, actionButton, downloadJson, exportProductText } from "./ui.js";
 import { createQueue } from "./queue.js";
 import { CATEGORIES, CATEGORY_SOURCE_NAMES, categoryName, resolveCategory } from "./categories.js";
 import { initializeProductLinkPicker } from "./product-link-picker.js";
@@ -87,7 +87,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       card.append(element("p", "product-details", product.details));
       if (product.skuNotes) card.append(element("p", "product-details", product.skuNotes));
       const actions = element("div", "card-actions");
-      actions.append(actionButton("编辑", "edit", product.id), actionButton("删除", "delete", product.id));
+      actions.append(actionButton("编辑", "edit", product.id), actionButton("导出 TXT", "txt", product.id), actionButton("删除", "delete", product.id));
       card.append(actions); return card;
     }));
     controls();
@@ -177,6 +177,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
     if (!button || busy || locked) return;
     const product = products.find(item => item.id === button.dataset.id);
     if (!product) return;
+    if (button.dataset.action === "txt") return exportProductText(product);
     if (button.dataset.action === "edit") {
       restoreDraft({ ...product, editingId: product.id, editingVersion: product.version });
       saveDraft(); $("product-name").focus(); return;

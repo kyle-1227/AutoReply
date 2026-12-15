@@ -77,11 +77,11 @@ export function publicUpdate(job) {
   return job && { jobId: job.jobId, version: job.version, phase: job.phase, revision: job.revision,
     message: job.message || "", bytes: job.bytes || 0, size: job.size || 0, failedProfiles: job.failedProfiles || [] };
 }
-export async function updateState(home, job, patch = {}) {
+export async function updateState(home, job, patch = {}, directories = job.directories || []) {
   Object.assign(job, patch, { revision: (job.revision || 0) + 1, updatedAt: Date.now() });
   await writeJson(join(home, "current.json"), job);
   const publicState = publicUpdate(job);
-  for (const directory of job.directories || []) await writeJson(join(directory, UPDATE_FILE), publicState);
+  for (const directory of directories) await writeJson(join(directory, UPDATE_FILE), publicState);
   return publicState;
 }
 export async function createHome(root) {

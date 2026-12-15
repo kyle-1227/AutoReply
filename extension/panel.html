@@ -52,24 +52,28 @@
       </section>
 
       <section id="view-tasks" role="tabpanel" aria-labelledby="tab-tasks">
-        <div class="reader-controls"><button id="read-reviews" type="button" class="button secondary" disabled>读取未回复</button><button id="open-account" type="button" class="button text-button" disabled>模型账户</button><span id="read-summary" role="status"></span><span id="component-status" role="status"></span></div>
+        <div class="reader-controls"><button id="read-reviews" type="button" class="button secondary" disabled>读取未回复</button><button id="open-account" type="button" class="button text-button" disabled>模型账户</button><span id="component-status" role="status"></span></div>
         <section class="task-overview" aria-label="任务进度">
+          <div class="processed-stat">
+            <span id="read-summary" role="status"></span>
+            <span>已处理 <strong id="progress-value">0/0</strong></span>
+          </div>
           <div class="stats" aria-label="评价数量">
             <div><span class="stat-label">待处理</span><span id="count-pending" class="stat-value">0</span></div>
             <div><span id="result-count-label" class="stat-label">模拟已回复</span><span id="count-replied" class="stat-value">0</span></div>
             <div><span class="stat-label">待人工</span><span id="count-manual" class="stat-value">0</span></div>
-            <div id="skipped-stat" hidden><span class="stat-label">已跳过</span><span id="count-skipped" class="stat-value">0</span></div>
-            <div id="failed-stat" hidden><span class="stat-label">失败</span><span id="count-failed" class="stat-value">0</span></div>
-            <div class="processed-stat"><span class="stat-label">已处理</span><span id="progress-value">0/0</span></div>
+            <div><span class="stat-label">待发布</span><span id="count-approved" class="stat-value">0</span></div>
+            <div id="skipped-stat"><span class="stat-label">已跳过</span><span id="count-skipped" class="stat-value">0</span></div>
+            <div id="failed-stat"><span class="stat-label">生成失败</span><span id="count-failed" class="stat-value">0</span></div>
           </div>
-          <div class="progress-row"><div id="task-progress" class="progress" role="progressbar" aria-label="已处理评价" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-fill"></div></div><span id="progress-percent">0%</span></div>
+          <p id="manual-summary" class="inline-status" hidden></p>
           <div class="costs-row" aria-label="API 费用">
             <div class="cost-metric" tabindex="0" aria-describedby="task-cost-help"><span class="stat-label">本次任务费用</span><span id="task-cost" class="cost-value" aria-live="polite" aria-atomic="true">—</span><span id="task-cost-help" class="cost-tooltip" role="tooltip">演示任务不调用模型 API。</span></div>
             <div class="cost-metric" tabindex="0" aria-describedby="shop-cost-help"><span class="stat-label">本店累计费用</span><span id="shop-cost" class="cost-value" aria-live="polite" aria-atomic="true">—</span><span id="shop-cost-help" class="cost-tooltip" role="tooltip">识别店铺后显示费用。</span></div>
           </div>
         </section>
 
-        <div class="queue-heading"><h2>评价队列</h2><select id="review-filter" aria-label="筛选评价"><option value="all">全部评价</option><option value="pending">待处理</option><option id="failed-filter" value="failed" hidden>生成失败</option><option value="generated">已生成待确认</option><option id="replied-filter" value="replied">模拟已回复</option><option value="manual">待人工</option><option value="skipped">已跳过</option></select></div>
+        <div class="queue-heading"><h2>评价队列</h2><select id="review-filter" aria-label="筛选评价"><option value="all">全部评价</option><option value="pending">待处理</option><option value="approved">人工待发布</option><option id="failed-filter" value="failed" hidden>生成失败</option><option value="generated">已生成待确认</option><option id="replied-filter" value="replied">模拟已回复</option><option value="manual">待人工</option><option value="skipped">已跳过</option></select></div>
 
         <button id="import-legacy" type="button" class="button secondary" hidden>恢复旧版记录</button>
         <p id="retention-status" class="notice" role="status" hidden></p>
@@ -88,11 +92,12 @@
             <p id="current-product" class="review-product"></p>
             <p id="current-text" class="review-text"></p>
             <div id="current-media" class="media-grid compact-media"></div>
+            <button id="current-withdraw" type="button" class="button text-button" data-action="withdraw" hidden>撤回到待人工</button>
             <div id="current-reply-box" class="reply-box" hidden></div>
           </article>
 
           <div id="review-list" class="review-list"></div>
-          <div class="list-actions"><button type="button" class="button text-button" data-command="SAMPLES">再添加演示评价</button><button id="clear-button" type="button" class="button text-button danger-text">清空记录</button></div>
+          <div class="list-actions"><button type="button" class="button text-button" data-command="SAMPLES">再添加演示评价</button><button id="clear-button" type="button" class="button text-button danger-text">清空记录</button><button id="clear-all" type="button" class="button text-button danger-text" hidden>全部清空</button></div>
         </div>
 
       </section>
@@ -119,9 +124,74 @@
       </section>
 
       <section id="view-manual" role="tabpanel" aria-labelledby="tab-manual" hidden>
-        <div class="section-heading"><h2>待人工评价</h2><span id="manual-page-count" class="badge">0 条</span></div>
-        <div id="manual-empty" class="empty-state small"><h3>暂无待人工评价</h3></div>
-        <div id="manual-list" class="review-list"></div>
+        <div id="manual-inbox">
+          <div class="section-heading"><h2>待人工评价</h2><span id="manual-page-count" class="badge">0 条</span></div>
+          <div id="manual-empty" class="empty-state small"><h3>暂无待人工评价</h3></div>
+          <div id="manual-list" class="review-list"></div>
+        </div>
+        <article id="manual-detail" hidden>
+          <div class="section-heading"><button id="manual-back" class="button text-button">‹ 返回待人工</button><span id="manual-index"></span></div>
+          <div class="case-section">
+            <div class="card-heading"><strong id="manual-number"></strong><span id="manual-rating" class="rating-stars"></span></div>
+            <h2 id="manual-product"></h2>
+            <p id="manual-ids" class="case-meta"></p>
+            <div class="case-actions"><button id="manual-locate" class="button secondary">定位店铺评价</button><button id="manual-materials" class="button secondary" aria-controls="manual-product-view">查看商品资料</button></div>
+            <div class="case-field">
+              <p id="manual-match" class="case-meta"></p>
+              <button id="translation-settings" type="button" class="button text-button">翻译设置</button>
+            </div>
+            <div id="manual-product-view" hidden>
+              <div id="case-matched" hidden>
+                <p id="manual-facts" class="case-copy"></p>
+                <button id="case-export" class="button text-button">导出本款 TXT</button>
+                <label class="checkbox-label"><input type="checkbox" id="case-merge">补充本店商品公共资料</label>
+                <div id="case-merge-fields" hidden>
+                  <label for="case-extra">新增商品事实</label>
+                  <textarea id="case-extra" rows="3" maxlength="100000" placeholder="仅填写可复用的商品资料，勿填买家信息或订单情况"></textarea>
+                  <button id="case-preview" class="button secondary">预览合并内容</button>
+                  <div id="case-diff" hidden>
+                    <h3>原资料</h3><p id="case-old" class="case-copy"></p>
+                    <h3>将追加</h3><p id="case-added" class="case-copy"></p>
+                    <button id="case-apply" class="button primary">确认更新本店档案</button>
+                  </div>
+                </div>
+              </div>
+              <div id="case-binding" hidden>
+                <label for="case-library">将当前商品 ID 绑定到已有档案</label>
+                <select id="case-library"></select>
+                <button id="case-bind" class="button secondary">绑定商品 ID</button>
+              </div>
+              <div id="case-new" hidden>
+                <label for="case-name">新增商品档案</label>
+                <input id="case-name" type="text" maxlength="500" placeholder="商品名称">
+                <textarea id="case-details" aria-label="新商品资料正文" maxlength="100000" rows="4" placeholder="输入可复用的商品资料正文"></textarea>
+                <button id="case-create" class="button secondary">新增并绑定当前商品 ID</button>
+              </div>
+            </div>
+          </div>
+          <div class="case-section">
+            <h3>买家评价</h3>
+            <p id="manual-original" class="case-copy" dir="auto"></p>
+            <div id="review-translation" class="translation-controls"></div>
+            <div id="manual-media" class="media-grid"></div>
+            <div class="manual-reason"><strong id="manual-category">转人工原因</strong><span id="manual-why"></span></div>
+          </div>
+          <div class="case-section">
+            <label for="handling-notes">人工处理意见</label>
+            <textarea id="handling-notes" maxlength="4000" rows="3" placeholder="补充已核实的情况，仅供本条评价使用"></textarea>
+            <div class="case-actions">
+              <button class="button secondary" id="manual-assist">重新生成</button>
+              <button class="button text-button" id="manual-cancel" hidden>取消生成</button>
+            </div>
+            <p class="case-meta" id="manual-hint">仅用于本次草稿。确认发布前，买家看不到回复。</p>
+            <div class="case-field"><label for="handling-reply">最终回复</label><span id="manual-length">0 / 300</span></div>
+            <textarea id="handling-reply" maxlength="300" rows="4" placeholder="输入公开回复，确认后才会发布" dir="auto"></textarea>
+            <div id="reply-translation" class="translation-controls"></div>
+            <p id="manual-status" class="case-meta" role="status"></p>
+            <div class="case-actions"><button id="manual-save" class="button secondary">保存草稿</button><button id="manual-publish" class="button primary">确认并加入发布队列</button></div>
+            <div class="case-actions"><button id="manual-external" class="button text-button">已在店铺处理</button><button id="manual-skip" class="button text-button">无需回复</button></div>
+          </div>
+        </article>
       </section>
 
       <section id="view-products" aria-labelledby="products-title" hidden>
@@ -203,6 +273,19 @@
           <div class="form-actions"><button type="submit" class="button secondary">保存连接</button><button id="test-bit" type="button" class="button secondary">测试连接</button></div>
         </form>
       </details>
+    </dialog>
+    <dialog id="translation-dialog" aria-labelledby="translation-title">
+      <form id="translation-form">
+        <h2 id="translation-title">本地翻译设置</h2>
+        <p class="case-meta">通过本机 LibreTranslate 翻译。尚未运行时，可从 Windows 开始菜单打开「AutoReply → 启动本地翻译」。</p>
+        <p id="translation-config-status" class="case-meta" role="status"></p>
+        <label class="field-label" for="translation-port">LibreTranslate 端口</label>
+        <input id="translation-port" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" value="5000" required>
+        <div class="form-actions">
+          <button id="translation-save" type="submit" class="button primary">保存并测试</button>
+          <button id="translation-cancel" type="button" class="button secondary">取消</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="account-dialog" aria-labelledby="account-title">
       <form id="account-form" novalidate>

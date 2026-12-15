@@ -13,7 +13,8 @@ export async function syncVersion(root, requested, check = false) {
   const manifest = JSON.parse(originals.get("extension/manifest.json"));
   const protocol = originals.get("extension/protocol.js");
   if (!/export const APP_VERSION = "[^"]+";/.test(protocol)) throw new Error("Missing shared application version.");
-  const runtimeVersion = metadata.engines.node.match(/\d+\.\d+\.\d+/)[0];
+  // Keep IP addresses, runtime and dependency versions independent of the release.
+  const appMarker = /(AutoReply(?:-Setup-| )|(?:autoreply-extension|package)-v|releases\/tag\/v|\[v(?=\d+\.\d+\.\d+ 发布附件)|(?:最新正式版|当前源码版本)为 \*\*|(?:软件交付版本|软件版本|当前均为|版本为|安装) )(\d+\.\d+\.\d+)(?!\d|\.\d)/g;
   const contents = new Map([
     ["package.json", JSON.stringify({ ...metadata, version }, null, 2) + "\n"],
     ["extension/manifest.json", JSON.stringify({ ...manifest, version }, null, 2) + "\n"],
@@ -21,7 +22,7 @@ export async function syncVersion(root, requested, check = false) {
   ]);
   for (const name of documents) {
     const text = originals.get(name);
-    contents.set(name, text.replace(/\d+\.\d+\.\d+/g, found => found === runtimeVersion ? found : version));
+    contents.set(name, text.replace(appMarker, (_, prefix) => prefix + version));
   }
   for (const [name, contentsToWrite] of contents) {
     const existing = originals.get(name);

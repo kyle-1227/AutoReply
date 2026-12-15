@@ -45,6 +45,7 @@ export class ReplyService {
   control(id, { source, generation, status, costRoundId = null, categoryIds }) {
     this.cleanup();
     const shop = shopKey(source), previous = this.runs.get(id);
+    if (this.runs.get("manual:" + id)?.work && this.runs.get("manual:" + id).shop !== shop) fail("任务不属于当前店铺。");
     const selected = normalizeCategories(categoryIds === undefined ? previous?.categoryIds : categoryIds);
     if (costRoundId !== null && (typeof costRoundId !== "string" || !/^[\w-]{1,100}$/.test(costRoundId))) fail("费用轮次无效。", 400);
     if (!Number.isSafeInteger(generation) || generation < 0 || !["running", "recovering", "paused", "completed", "ended"].includes(status)) fail("任务控制参数无效。", 400);
@@ -75,29 +76,68 @@ export class ReplyService {
     return { status: run.status };
   }
 
-  submit(id, { generation, review, product = null }) {
+  submitManual(id, { requestId, source, costRoundId, categoryIds, review, product = null, notes, category, reason }) {
+    this.cleanup();
+    const shop = shopKey(source), key = "manual:" + id;
+    if (![requestId, costRoundId].every(value => typeof value === "string" && /^[\w-]{1,100}$/.test(value)) ||
+        typeof notes !== "string" || notes.length > 4000 || typeof reason !== "string" ||
+        !["after_sales", "product", "risk", "general", "operator"].includes(category)) fail("人工辅助参数无效。", 400);
+    if (["after_sales", "risk"].includes(category) && !notes.trim()) fail("请先核实情况，填写处理意见。", 400);
+    if (this.runs.has(id) && this.runs.get(id).shop !== shop) fail("任务不属于当前店铺。");
+    const run = this.runs.get(key) || { operations: new Map(), shop };
+    if (run.shop !== shop) fail("任务不属于当前店铺。");
+    const selected = normalizeCategories(categoryIds);
+    const assistance = { notes, category, reason };
+    review = structuredClone(validateReview(review));
+    product = product === null ? null : productDocument(product);
+    const operationId = digest(["manual", id, requestId]);
+    const fingerprint = digest([shop, costRoundId, review, product, selected, assistance]);
+    if (run.operations.has(operationId)) {
+      if (run.operations.get(operationId).fingerprint !== fingerprint) fail("本次辅助请求的内容已改变。");
+      return this.operation(operationId, id);
+    }
+    if (run.work) fail("正在为当前任务生成草稿。");
+    Object.assign(run, { heartbeat: this.now(), status: "running", costRoundId, categoryIds: selected });
+    this.runs.set(key, run);
+    return this.begin(id, run, operationId, fingerprint, review, product, assistance);
+  }
+
+  cancelManual(id, requestId) {
+    const run = this.runs.get("manual:" + id);
+    if (run?.work?.id !== digest(["manual", id, requestId])) return { cancelled: false };
+    this.cancelCalls(run);
+    run.status = "paused";
+    return { cancelled: true };
+  }
+
+  submit(id, { generation, review, product = null, retryId }) {
     this.cleanup();
     const run = this.requireRun(id, generation);
     if (run.status !== "running") fail("任务未运行，不能生成回复。");
     review = structuredClone(validateReview(review));
     product = product === null ? null : productDocument(product);
-    const operationId = digest([id, generation, review.reviewId]), fingerprint = digest([review, product, run.categoryIds]);
+    if (retryId !== undefined && (typeof retryId !== "string" || !/^[\w-]{1,100}$/.test(retryId))) fail("重试标识无效。", 400);
+    const operationId = digest([id, generation, review.reviewId, retryId]), fingerprint = digest([review, product, run.categoryIds]);
     const previous = run.operations.get(operationId);
     if (previous) {
       if (previous.fingerprint !== fingerprint) fail("同一操作的评价或商品资料内容发生变化，请重新开始。");
       return this.operation(operationId, id);
     }
     if (run.work) fail("该任务已有正在生成的评价。");
+    return this.begin(id, run, operationId, fingerprint, review, product);
+  }
+
+  begin(id, run, operationId, fingerprint, review, product, assistance = null) {
     run.operations.set(operationId, { fingerprint, status: "pending", data: null });
     const work = { id: operationId, controller: new AbortController(), callState: null, categoryIds: [...run.categoryIds],
       costs: this.costs?.forRun({ taskId: id, roundId: run.costRoundId, shop: run.shop }) };
     run.work = work;
-    const current = () => this.runs.get(id)?.work === work && run.generation === generation && run.status === "running";
+    const current = () => run.work === work && run.status === "running";
     const [platform, market, shopId] = JSON.parse(run.shop);
     Promise.resolve().then(() => {
       if (!current()) return;
       return this.generate(review, { source: { platform, market, shopId }, products: product ? [product] : [], categoryIds: work.categoryIds,
-        settings: this.settings, signal: work.controller.signal, costs: work.costs,
+        assistance, settings: this.settings, signal: work.controller.signal, costs: work.costs,
         onStateChange: state => { if (current()) work.callState = state; } });
     }).then(result => {
       if (current()) Object.assign(run.operations.get(operationId), { status: "succeeded", data: result });
@@ -105,13 +145,20 @@ export class ReplyService {
       if (!current()) return;
       const data = generationError(error, work.callState?.nextRetryAt);
       Object.assign(run.operations.get(operationId), { status: "failed", data });
-    }).finally(() => { if (run.work === work) run.work = null; });
+    }).finally(() => {
+      if (run.work !== work) return;
+      run.work = null;
+      if (assistance) run.status = "completed";
+    });
     return this.operation(operationId, id);
   }
 
   operation(id, runId) {
     this.cleanup();
-    const run = this.runs.get(runId), operation = run?.operations.get(id);
+    const manual = this.runs.get("manual:" + runId);
+    const run = manual?.operations.has(id) ? manual : this.runs.get(runId);
+    const operation = run?.operations.get(id);
+    if (run && run === manual && run.work?.id === id) run.heartbeat = this.now();
     if (!operation) fail("生成记录不存在或已过期。", 404);
     return structuredClone({ id, status: operation.status, data: operation.data,
       callState: run.work?.id === id ? run.work.callState : null });

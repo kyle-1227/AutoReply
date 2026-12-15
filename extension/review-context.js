@@ -14,7 +14,7 @@ export function readFailureRecord(value) {
   const model = name => typeof name === "string" && /^[\w.:-]+\/[\w.:/-]{1,180}$/.test(name);
   if (!object(value) || !Number.isFinite(value.occurredAt) || value.occurredAt < 0 || !object(route) ||
       !model(route.primaryModel) || !model(route.fallbackModel) || route.videoOmitted !== true ||
-      typeof route.trigger !== "string" || !Object.hasOwn(FAILURE_REASONS, route.trigger) || !Array.isArray(route.attempts) || route.attempts.length !== 2) return null;
+      typeof route.trigger !== "string" || !Object.hasOwn(FAILURE_REASONS, route.trigger) || !Array.isArray(route.attempts) || route.attempts.length < 2) return null;
   const attempts = route.attempts.map((attempt, i) => {
     if (!object(attempt) || attempt.stage !== (i ? "haiku" : "video") || attempt.outcome !== "failed" ||
         attempt.model !== (i ? route.fallbackModel : route.primaryModel) || typeof attempt.reasonCode !== "string" || !Object.hasOwn(FAILURE_REASONS, attempt.reasonCode) ||
@@ -28,6 +28,13 @@ export function readFailureRecord(value) {
     videoOmitted: true, trigger: route.trigger, attempts } };
 }
 export const reviewIdentity = (source, review) => JSON.stringify([source.platform, source.market, source.shopId, review.reviewId]);
+
+// Signed media URLs can rotate without a buyer changing the review.
+export const reviewContent = review => JSON.stringify([review.reviewId, review.text, review.rating, review.modifiedAt,
+  review.product.productId, review.product.skuId, review.product.title, review.product.variant,
+  review.platformReply.count, review.platformReply.canReply, !!review.imageOmitted, !!review.videoOmitted,
+  review.attachments.map(({ kind, url }) => [kind, new URL(url).pathname]),
+]);
 
 export function validateReview(review) {
   if (!object(review) || !text(review.reviewId) || !object(review.product) || !(review.product.productId === null || text(review.product.productId)) ||
@@ -44,7 +51,7 @@ export function validateReview(review) {
       throw invalid("评价附件类型或地址无法识别，未忽略该附件。", "MEDIA_UNAVAILABLE");
     }
   }
-  if (!review.text.trim() && !review.attachments.length && review.rating === null) throw invalid("评价缺少可供生成的文字、附件或评分。");
+  if (!review.text.trim() && !review.attachments.length && review.rating === null && !review.imageOmitted && !review.videoOmitted) throw invalid("评价缺少可供生成的文字、附件或评分。");
   return review;
 }
 

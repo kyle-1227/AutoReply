@@ -33,7 +33,7 @@ export async function readShopSource(source, { browser = chrome } = {}) {
 }
 
 /** Runs only in the bound page's MAIN world. No extension data or secrets enter it. */
-export async function observeReviewPage(operationId, lookup = null, checkButtons = []) {
+export async function observeReviewPage(operationId, lookup = null) {
   const key = Symbol.for("autoreply.review-reader");
   if (window[key]) return { error: "此页面正在读取评价，请稍后重试。" };
   const originalUrl = location.href;
@@ -54,34 +54,36 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
   const market = new URL(originalUrl).hostname.split(".")[0].slice(7).toUpperCase();
 
   function parseReview(item) {
-    // Accept the verified review_videos shape; unknown media must not be silently dropped.
-    if (Object.entries(item).some(([name, value]) => /video/i.test(name) && !["has_video", "review_videos"].includes(name) &&
-        value && (!Array.isArray(value) || value.length))) {
-      fail("发现尚未核实的视频评价字段，已停止读取，请先适配视频样本。");
+    const images = Array.isArray(item.review_images) ? item.review_images : [];
+    const videos = Array.isArray(item.review_videos) ? item.review_videos : [];
+    const https = url => {
+      try { return typeof url === "string" && new URL(url).protocol === "https:" && url.startsWith("https://"); }
+      catch { return false; }
+    };
+    const attachments = [];
+    for (const image of images) {
+      if (image?.mime_type?.startsWith?.("video/") || image?.video_id || image?.video_url) continue;
+      const url = Array.isArray(image?.url_list) && image.url_list.find(https);
+      if (url) attachments.push({ kind: "image", url });
     }
-    if (item.review_images !== undefined && !Array.isArray(item.review_images)) fail("买家图片字段格式已变化。");
-    if (item.review_videos !== undefined && !Array.isArray(item.review_videos)) fail("买家视频字段格式已变化。");
-    const images = item.review_images || [];
-    const videos = item.review_videos || [];
-    if (images.some(image => Object.entries(image || {}).some(([name, value]) => /video/i.test(name) && value) ||
-        typeof image?.mime_type === "string" && image.mime_type.startsWith("video/"))) fail("发现尚未核实的视频附件，已停止读取。");
-    if (item.has_imgs && !images.length) fail("评价含有未能读取的图片，已停止读取。");
-    if (item.has_video && !videos.length) fail("评价含有未能读取的视频，已停止读取。");
-    const videoAttachments = videos.map(video => {
-      const url = Array.isArray(video?.video_infos) && video.video_infos.flatMap(info => [info?.main_url, info?.backup_url])
-        .find(value => typeof value === "string" && value.startsWith("https://"));
-      if (!url) fail("评价视频缺少可用的 HTTPS 地址，已停止读取。");
-      return { kind: "video", url };
-    });
+    const imageOmitted = !!((item.has_imgs && !images.length) || images.length > attachments.length ||
+      (item.review_images != null && !Array.isArray(item.review_images)));
+    let videoOmitted = !!((item.has_video && !videos.length) || (item.review_videos != null && !Array.isArray(item.review_videos)) ||
+      Object.entries(item).some(([key, value]) => /video/i.test(key) && !["has_video", "review_videos"].includes(key) &&
+        value && (!Array.isArray(value) || value.length)));
+    for (const video of videos) {
+      const url = Array.isArray(video?.video_infos) && video.video_infos.flatMap(info => [info?.main_url, info?.backup_url]).find(https);
+      if (url) attachments.push({ kind: "video", url });
+      else videoOmitted = true;
+    }
     return {
       reviewId: item.main_review_id,
       product: {
         productId: item.product_info?.product_id, skuId: item.product_info?.sku_id ?? null,
         title: item.product_info?.product_name ?? null, variant: item.product_info?.sku_specification ?? null,
       },
-      rating: item.star_level ?? null, text: item.review_text,
-      attachments: [...images.map(image => ({ kind: "image", url: image.url_list?.find(url => typeof url === "string" && url.startsWith("https://")) ?? null })),
-        ...videoAttachments],
+      rating: item.star_level ?? null, text: item.review_text ?? "",
+      attachments, ...(imageOmitted ? { imageOmitted } : {}), ...(videoOmitted ? { videoOmitted } : {}),
       platformReply: { count: item.reply_count, canReply: item.can_reply },
       modifiedAt: item.last_modify_time ?? null,
     };
@@ -170,19 +172,13 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
     }
   }
 
-  function waitForRows(batch, page) {
+  function waitForRows(batch, page, awaiting = true) {
     return renderReady(() => {
-      if (!checked(filter()) || (batch.total > 0 && currentPage() !== page)) return false;
+      if ((awaiting && !checked(filter())) || (batch.total > 0 && currentPage() !== page)) return false;
       const visible = rows();
       return visible.length === batch.reviews.length &&
         visible.every((row, index) => rowInfo(row)?.main_review_id === batch.reviews[index].reviewId);
     });
-  }
-
-  function hasReplyButton(row) {
-    return [...row.querySelectorAll('div,button,a,[role=button]')].filter(node =>
-      node.isConnected && node.getClientRects().length && /^(回复|回覆|reply)$/i.test(node.textContent.trim()) &&
-      typeof fiberOf(node)?.memoizedProps?.onClick === "function").length === 1;
   }
 
   function visibleReview() {
@@ -200,6 +196,52 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
     if (batch.source.shopId !== lookup.shopId) fail("评价来源店铺已改变。");
     const review = batch.reviews.find(item => item.reviewId === lookup.reviewId);
     return review && { found: true, source: batch.source, review };
+  }
+
+  // Use only the main shop reply attached to this exact review. Unknown shapes
+  // must never be interpreted as evidence of a successful submission.
+  async function checkpoint() {
+    const wanted = new Set(lookup.ids), found = new Map();
+    const collect = () => {
+      const seller = JSON.parse(document.getElementById("atlas_inject_workbench-base-info")?.textContent || "{}").seller_base_info?.seller;
+      if (seller?.seller_id !== lookup.shopId || seller.region_code !== market || location.href !== originalUrl)
+        fail("当前店铺已变化，核对已暂停。");
+      const visible = rows().map(rowInfo);
+      if ((!visible.length && !document.querySelector('[data-tid="rating-list"]')) ||
+          visible.some(item => !item?.main_review_id || !Number.isInteger(item.reply_count) || typeof item.can_reply !== "boolean") ||
+          new Set(visible.map(row => row.main_review_id)).size !== visible.length)
+        fail("评价页面尚未恢复，核对已暂停。");
+      for (const item of visible) {
+        const id = item.main_review_id;
+        if (!wanted.has(id)) continue;
+        if (item.is_reply_removed) continue;
+        const text = item.reply_text;
+        if (item.reply_count > 0 && typeof text === "string" && text.trim()) found.set(id, { id, text });
+        else if (item.reply_count === 0 && item.can_reply === true && !text)
+          found.set(id, { id, available: true, ...(lookup.confirmedIds?.includes(id) ? { review: parseReview(item) } : {}) });
+      }
+    };
+    collect();
+    const start = currentPage();
+    const needMore = () => lookup.check.some(id => !found.has(id));
+    const read = async (node, page) => {
+      const batch = await query(() => node.click());
+      if (batch.source.shopId !== lookup.shopId) fail("店铺已变化。");
+      await waitForRows(batch, page, false);
+      collect();
+    };
+    if (needMore() && start === 1 && checked(filter())) {
+      await read(filter(), 1);
+      await renderReady(() => !checked(filter()));
+    }
+    for (const page of [start + 1, start - 1]) {
+      if (!needMore() || !enabled(pageButton(page))) continue;
+      await waitForPage();
+      const button = pageButton(page);
+      if (!enabled(button)) fail("评价分页已改变。");
+      await read(button, page);
+    }
+    return { observations: [...found.values()] };
   }
 
   function nearbyDirection() {
@@ -262,8 +304,10 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
     if (lookup) {
       const identity = document.getElementById?.("atlas_inject_workbench-base-info")?.textContent;
       const seller = identity && JSON.parse(identity).seller_base_info?.seller;
+      if (lookup.ids && !seller) fail("店铺身份尚未恢复，核对已暂停。");
       if (seller) {
         if (seller.seller_id !== lookup.shopId || seller.region_code !== market) fail("评价来源店铺已改变。");
+        if (lookup.ids) return await checkpoint();
         const review = visibleReview();
         if (review) return { found: true, source: { platform: "tiktok_shop", market, shopId: lookup.shopId }, review };
         if (checked(filter()) && !otherFilters && !inputs) {
@@ -288,7 +332,6 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
     }
     const source = batch.source;
     const reviews = [], reviewPages = [], seen = new Set();
-    const recheck = new Set(checkButtons), missingButtons = [];
     let page = 1, pageSize = 0, rawCount = 0;
     while (true) {
       await waitForRows(batch, page);
@@ -298,21 +341,12 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
       const pager = pagination();
       pageSize = pageSizeOf(pager) || (batch.total === 0 ? 50 : 0);
       if (!pageSize) fail("无法识别每页评价数量。");
-      if (recheck.size) {
-        const absentButtons = () => rows().filter(row => recheck.has(rowInfo(row)?.main_review_id) && !hasReplyButton(row));
-        if (absentButtons().length) {
-          await waitForPage(400);
-          await waitForRows(batch, page);
-          for (const row of absentButtons()) missingButtons.push(rowInfo(row).main_review_id);
-        }
-      }
       rawCount += batch.reviews.length;
       for (const review of batch.reviews) {
         if (seen.has(review.reviewId)) continue;
         seen.add(review.reviewId);
         reviews.push(review);
         reviewPages.push(page);
-        recheck.delete(review.reviewId);
       }
       const next = nextPage(pager);
       if (!enabled(next)) {
@@ -321,7 +355,6 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
         // Retain coverage for diagnostics while processing the distinct IDs we received.
         const list = { source, reviews, reviewPages, pagination: { page, pageSize, total: batch.total,
           readCount: reviews.length, rawCount, complete: reviews.length === batch.total } };
-        if (missingButtons.length) list.missingButtons = missingButtons;
         return lookup ? { found: false, source, scannedList: list } : list;
       }
       if (page >= Math.ceil(batch.total / pageSize)) fail("评价分页未正常结束，请检查评价页。");
@@ -337,7 +370,23 @@ export async function observeReviewPage(operationId, lookup = null, checkButtons
   }
 }
 
-export async function readReviews(source, { browser = chrome, signal, lookup = null, includeReview = false, checkButtons = [] } = {}) {
+export function highlightReview(url, shopId, reviewId) {
+  const seller = JSON.parse(document.getElementById("atlas_inject_workbench-base-info")?.textContent || "{}").seller_base_info?.seller;
+  if (location.href !== url || seller?.seller_id !== shopId || location.hostname !== "seller-" + seller.region_code?.toLowerCase() + ".tiktok.com") return false;
+  const matches = [...(document.querySelector('[data-tid="rating-list"]')?.children || [])].filter(row => {
+    for (let fiber = row[Object.keys(row).find(k => k.startsWith("__reactFiber$"))]; fiber; fiber = fiber.return) {
+      if (fiber.key === reviewId && fiber.memoizedProps?.itemInfo?.main_review_id === reviewId) return true;
+    }
+    return false;
+  });
+  if (matches.length !== 1) return false;
+  const [row] = matches;
+  row.scrollIntoView({ block: "center", behavior: "instant" });
+  row.animate([{ backgroundColor: "#fff0bd" }, { backgroundColor: "transparent" }], { duration: 2800 });
+  return true;
+}
+
+export async function readReviews(source, { browser = chrome, signal, lookup = null, includeReview = false } = {}) {
   if (!isReviewPage(source.url)) throw new Error("请在 TikTok Shop 马来西亚站或新加坡站的商品评分页面读取评价。");
   if (lookup?.url && lookup.url !== source.url) throw new Error("评价来源页已改变。");
   const check = async () => {
@@ -361,13 +410,18 @@ export async function readReviews(source, { browser = chrome, signal, lookup = n
   try {
     const target = lookup && { url: source.url, shopId: lookup.shopId, reviewId: lookup.reviewId };
     if (target && lookup.position) target.position = lookup.position;
+    if (lookup?.ids) Object.assign(target, { ids: lookup.ids.slice(0, 7), check: lookup.check, confirmedIds: lookup.confirmedIds });
     const injected = browser.scripting.executeScript({ target: { tabId: source.tabId }, world: "MAIN", func: observeReviewPage,
-      args: [operationId, target, checkButtons] });
+      args: [operationId, target] });
     const results = await Promise.race([injected, cancelled]);
     signal?.throwIfAborted();
     await check();
     const batch = results.find(item => item.frameId === 0)?.result;
     if (batch?.error) throw Object.assign(new Error(batch.error), { code: "PAGE_READ_FAILED" });
+    if (lookup?.ids) {
+      if (!Array.isArray(batch?.observations)) throw new Error("无法核对店铺评价。");
+      return batch.observations;
+    }
     if (lookup) {
       if (typeof batch?.found !== "boolean" || batch.source?.shopId !== lookup.shopId || batch.source.platform !== "tiktok_shop" ||
           new URL(source.url).hostname !== `seller-${batch.source.market?.toLowerCase()}.tiktok.com` ||

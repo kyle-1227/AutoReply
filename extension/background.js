@@ -9,7 +9,7 @@ const floating = new FloatingController(chrome);
 const configured = new Map();
 const uiJobs = new Map();
 const panelPorts = new Map();
-const panelMessages = new Set(["HELLO", "COMMAND", "SUSPEND", "PRODUCTS", "BUSY_STATE", "CREDENTIALS",
+const panelMessages = new Set(["HELLO", "COMMAND", "SUSPEND", "PRODUCTS", "BUSY_STATE", "CREDENTIALS", "TRANSLATION",
   "UPDATE_CHECK", "UPDATE_START", "UPDATE_SETTINGS", "UPDATE_TEST"]);
 const coordinator = new TaskCoordinator({
   browser: chrome,
@@ -78,7 +78,7 @@ const afterReady = job => ready.then(job).catch(console.error);
 
 function reply(operation, respond) {
   operation.then(result => respond({ ok: true, ...result }))
-    .catch(error => respond({ ok: false, error: error.message }));
+    .catch(error => respond({ ok: false, error: error.message, code: error.code }));
   return true; // Keep the browser's response channel open for asynchronous work.
 }
 
@@ -170,6 +170,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return { snapshot };
     }
     const context = panelIdentity(sender, message);
+    if (message.type === "TRANSLATION") return coordinator.translation(context, message.action, message.payload);
     if (message.type === "CREDENTIALS") return coordinator.saveKey(context, message.payload);
     if (message.type === "SUSPEND") {
       await chrome.sidePanel.close({ tabId: context.tabId });
@@ -180,7 +181,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return coordinator.products(context, message.action, message.payload || {});
     }
     if (message.command === "READ_REVIEWS") return { snapshot: await coordinator.read(context.id, context.taskId, context.bindingRevision) };
-    const commands = ["GET_STATE", "START", "PAUSE", "END", "ADD", "SAMPLES", "MANUAL", "ATTACHMENTS", "REMOVE", "CLEAR", "RETRY_FAILED", "DRAFT", "PRODUCT_DRAFT", "IMPORT_LEGACY"];
+    const commands = ["ASSIST_MANUAL", "CANCEL_ASSIST", "MANUAL_DRAFT", "RESOLVE_MANUAL", "UNDO_SKIP", "LOCATE_MANUAL", "QUEUE_MANUAL", "WITHDRAW_MANUAL", "PUBLISH_MANUAL", "GET_STATE", "START", "PAUSE", "END", "ADD", "SAMPLES", "MANUAL", "ATTACHMENTS", "REMOVE", "CLEAR", "RETRY_FAILED", "DRAFT", "PRODUCT_DRAFT", "IMPORT_LEGACY"];
     if (!commands.includes(message.command)) throw new Error("无法识别这个操作。");
     return { snapshot: await coordinator.command(context.id, context.taskId, message.command, message.payload, context.bindingRevision) };
   };
@@ -210,7 +211,13 @@ chrome.runtime.onConnect.addListener(port => {
 });
 
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === WAKE_ALARM) afterReady(async () => { await updater.poll(); updater.schedule(); if (!coordinator.updating) await coordinator.wake(); });
+  if (alarm.name === WAKE_ALARM) afterReady(async () => {
+    try { await updater.poll(); }
+    finally {
+      updater.schedule();
+      if (!coordinator.updating) await coordinator.wake();
+    }
+  });
 });
 chrome.runtime.onStartup.addListener(() => ready.catch(console.error));
 chrome.storage.onChanged.addListener((changes, area) => {

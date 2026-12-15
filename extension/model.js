@@ -11,6 +11,10 @@ export const MANUAL_REASON = "运营手动标记，待人工后续处理。";
 export const isActive = task => task?.status === "running" || task?.status === "recovering";
 export const isFinished = task => task?.status === "completed" || task?.status === "ended";
 export const hasFailedReviews = task => Boolean(task?.reviews?.some(review => review.status === "failed"));
+export const hasUnresolved = task => Boolean(task?.reviews?.some(review =>
+  review.confirmation || ["failed", "manual"].includes(review.status) || ["checking", "dispatching"].includes(review.publishState)));
+export const canUndoSkip = review => review.status === "skipped" && review.publishState === "skipped" &&
+  !["already_replied", "external", "unknown", "duplicate"].includes(review.skip?.reason);
 export const holdsWindow = task => isActive(task) || task?.status === "paused";
 
 export function emptyTask() {
@@ -55,7 +59,8 @@ export function newReview({ text = "", attachments = [], manualReason = "" }) {
 export function counts(task) {
   return task.reviews.reduce((result, review) => {
     result.total += 1;
-    if (review.status === "pending" || review.status === "processing") result.pending += 1;
+    if (["pending", "approved", "processing"].includes(review.status)) result.pending += 1;
+    if (review.confirmation && ["approved", "processing"].includes(review.status)) result.approved += 1;
     if (review.status === "pending") result.waiting += 1;
     if (review.status === "replied") result.replied += 1;
     if (review.status === "manual") result.manual += 1;
@@ -63,7 +68,7 @@ export function counts(task) {
     if (review.status === "generated") result.generated += 1;
     if (review.status === "failed") result.failed += 1;
     return result;
-  }, { total: 0, pending: 0, waiting: 0, replied: 0, generated: 0, manual: 0, skipped: 0, failed: 0 });
+  }, { total: 0, pending: 0, approved: 0, waiting: 0, replied: 0, generated: 0, manual: 0, skipped: 0, failed: 0 });
 }
 
 export const processedCount = totals => totals.replied + totals.generated + totals.manual + totals.skipped;
