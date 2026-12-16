@@ -1,4 +1,4 @@
-import { $, exportProductText } from "./ui.js";
+import { $, exportProductText, labelButton } from "./ui.js";
 import { findProduct } from "./product-catalog.js";
 
 export function manualProduct({ focused, current, getEditor, render, notify, onAction }) {
@@ -21,7 +21,7 @@ export function manualProduct({ focused, current, getEditor, render, notify, onA
     } catch (error) {
       if (!current(e)) return;
       $("manual-match").textContent = error.message || "暂时无法读取商品资料。";
-      $("manual-materials").textContent = "重试读取资料";
+      labelButton($("manual-materials"), "refresh", "重试读取资料");
     } finally {
       if (current(e)) $("manual-materials").disabled = false;
     }
@@ -31,8 +31,8 @@ export function manualProduct({ focused, current, getEditor, render, notify, onA
     e.products = data.products;
     const product = e.product = findProduct(data.products, target);
     const exact = product?.productIds.includes(target.productId);
-    $("manual-match").textContent = product ? product.name + " · v" + product.version +
-      (exact ? " · 商品 ID 匹配" : " · 名称或别名匹配") : "未匹配商品资料，可绑定或新增档案";
+    $("manual-match").textContent = product ? "已匹配商品资料 · " + (exact ? "商品 ID" : "名称或别名") : "未匹配商品资料，可绑定或新增档案";
+    $("manual-matched-name").textContent = product ? product.name + " · v" + product.version : "";
     $("manual-facts").textContent = product ? [product.details, product.skuNotes].filter(Boolean).join("\n") : "";
     $("case-matched").hidden = !product;
     $("case-binding").hidden = !!exact || !data.products.length || !target.productId;
@@ -61,7 +61,7 @@ export function manualProduct({ focused, current, getEditor, render, notify, onA
   function setExpanded(expanded) {
     show.hidden = !expanded;
     $("manual-materials").setAttribute("aria-expanded", String(expanded));
-    $("manual-materials").textContent = expanded ? "收起商品资料" : "查看商品资料";
+    labelButton($("manual-materials"), "box", expanded ? "收起商品资料" : "查看商品资料");
   }
   $("manual-materials").addEventListener("click", onAction(async () => {
     const e = getEditor();

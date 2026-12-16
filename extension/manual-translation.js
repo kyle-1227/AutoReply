@@ -1,9 +1,15 @@
-import { $, element } from "./ui.js";
+import { $, element, icon, labelButton as setIconLabel } from "./ui.js";
 import { DEFAULT_TRANSLATION_PORT, SOURCE_LANGUAGES } from "./translation-protocol.js";
 
 function previewControls(root, label) {
-  const actions = element("div", "case-actions");
-  const button = element("button", "button secondary", "查看中文");
+  const actions = $(root.id.replace("-translation", "-tools"));
+  const button = element("button", "button text-button");
+  const options = element("button", "button icon-button");
+  options.type = "button";
+  options.setAttribute("aria-label", label + "翻译选项");
+  options.title = "源语言与翻译设置";
+  options.popoverTargetElement = $("language-options");
+  options.append(icon("down"));
   button.type = "button";
   const language = element("select");
   language.setAttribute("aria-label", label + "源语言");
@@ -16,9 +22,12 @@ function previewControls(root, label) {
   const translation = element("p", "case-copy");
   translation.lang = "zh-Hans";
   result.append(element("strong", "", "中文参考译文"), translation);
-  actions.append(button, language);
-  root.append(actions, status, result);
-  return { root, button, label, language, status, result, translation, view: null };
+  const field = element("label", "language-field", label + "源语言");
+  field.append(language);
+  $("language-options").insertBefore(field, $("translation-settings"));
+  actions.append(button, options);
+  root.append(status, result);
+  return { root, actions, button, label, language, status, result, translation, view: null };
 }
 
 export function manualTranslation({ getEditor, focused, current, flush, reply }) {
@@ -33,7 +42,7 @@ export function manualTranslation({ getEditor, focused, current, flush, reply })
   const readText = field => field === "review" ? focused()?.text || "" : reply.value;
 
   function labelButton(ui, action) {
-    ui.button.textContent = action + "中文";
+    setIconLabel(ui.button, "translate", action + "中文");
     ui.button.setAttribute("aria-label", action + ui.label + "的中文");
     ui.button.setAttribute("aria-expanded", String(action === "收起"));
   }
@@ -51,6 +60,7 @@ export function manualTranslation({ getEditor, focused, current, flush, reply })
       resetField(ui);
       ui.language.value = "auto";
     }
+    if ($("language-options").matches(":popover-open")) $("language-options").hidePopover();
     if (dialog.open) dialog.close();
     configuring = null;
   }
@@ -58,7 +68,8 @@ export function manualTranslation({ getEditor, focused, current, flush, reply })
   function render() {
     for (const [field, ui] of Object.entries(controls)) {
       const text = readText(field);
-      ui.root.hidden = !focused()?.platformReview || !text.trim();
+      ui.root.hidden = ui.button.hidden = !focused()?.platformReview || !text.trim();
+      ui.actions.hidden = !focused()?.platformReview || (field === "reply" && !text.trim());
       if (ui.view && ui.view.text !== text) resetField(ui);
     }
     $("translation-settings").disabled = !focused()?.platformReview;
@@ -85,7 +96,7 @@ export function manualTranslation({ getEditor, focused, current, flush, reply })
       if (cache.has(cacheKey)) { show(ui, cache.get(cacheKey)); return; }
 
       ui.button.disabled = true;
-      ui.button.textContent = "翻译中…";
+      setIconLabel(ui.button, "translate", "翻译中…");
       ui.button.setAttribute("aria-label", "正在翻译" + ui.label);
       ui.status.hidden = true;
       try {

@@ -1,4 +1,4 @@
-import { element } from "./ui.js";
+import { element, icon } from "./ui.js";
 
 // File objects and object URLs live only in this sidebar document.
 const sessionFiles = new Map();
@@ -52,11 +52,18 @@ export function renderMedia(container, attachments, onRemove) {
     const entry = sessionFiles.get(attachment.id) || (attachment.url ? { url: attachment.url } : null);
     const isVideo = attachment.kind === "video" || attachment.type?.startsWith("video/");
     const label = attachment.name || (isVideo ? "买家视频" : "买家图片");
-    const card = element("div", "media-card");
+    const compact = container.classList.contains("compact-media");
+    const card = element(compact ? "button" : "div", "media-card");
+    if (compact) {
+      card.type = "button";
+      card.dataset.action = "preview-media";
+      card.setAttribute("aria-label", "查看素材 " + label);
+      if (isVideo && entry) card.append(icon("play"));
+    }
     if (entry) {
       const preview = element(isVideo ? "video" : "img");
       if (isVideo) {
-        preview.controls = true;
+        preview.controls = !compact;
         preview.preload = "metadata";
         preview.setAttribute("aria-label", label);
       } else {

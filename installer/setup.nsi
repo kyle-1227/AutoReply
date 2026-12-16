@@ -21,7 +21,7 @@ InstallDir "$LOCALAPPDATA\AutoReply"
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoReply" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor zlib
-VIProductVersion "${APP_VERSION}.0"
+VIProductVersion "${FILE_VERSION}"
 VIAddVersionKey "ProductName" "AutoReply"
 VIAddVersionKey "LegalCopyright" "AutoReply"
 VIAddVersionKey "FileDescription" "AutoReply 安装程序"

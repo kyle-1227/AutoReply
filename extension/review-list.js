@@ -1,4 +1,4 @@
-import { $, element, actionButton } from "./ui.js";
+import { $, element, actionButton, icon, manualCategoryLabel, hasManualDraft } from "./ui.js";
 import { renderMedia, mediaKey } from "./media.js";
 import { CATEGORY_SOURCE_NAMES, categoryName } from "./categories.js";
 import { pendingReviews } from "./review-queue.js";
@@ -9,15 +9,38 @@ const reviewLabels = { pending: "待处理", failed: "生成失败", generated: 
 const skipReasons = { operator_no_reply: "运营决定无需回复", external: "已在店铺处理", unknown: "未确认上次发布结果，已防止重发",
   checking: "等待自动核对发布结果", changed: "评价内容已变化", duplicate: "已拦截重复发布", rejected: "平台拒绝本条回复", media_unavailable: "没有可用的评价信息", not_found: "未在本次未回复列表找到该评价", already_replied: "店铺已回复该评价",
   not_allowed: "平台当前不允许回复", no_button: "未识别到唯一的回复按钮" };
-const groupLabels = { ...reviewLabels, pending: "剩余评价队列" };
+const groupLabels = { ...reviewLabels, pending: "接下来" };
 
 let currentPreviewKey = "";
 let renderedListKey = "";
+let inboxKey = "";
+
+function stars(rating) {
+  return rating ? "★".repeat(rating) + "☆".repeat(5 - rating) : "";
+}
+
+const currentCard = $("current-card");
+const expand = $("expand-current");
+function setExpanded(expanded) {
+  currentCard.classList.toggle("expanded", expanded);
+  expand.setAttribute("aria-expanded", String(expanded));
+  expand.title = expanded ? "收起全文" : "展开全文";
+  expand.setAttribute("aria-label", expand.title);
+}
+expand.addEventListener("click", () => setExpanded(!currentCard.classList.contains("expanded")));
+function updateDisclosure() {
+  if (!currentCard.clientWidth || currentCard.classList.contains("expanded")) return;
+  expand.hidden = ![...currentCard.querySelectorAll(".review-text, .review-product, .reply-box p")]
+    .some(node => node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1);
+}
+new ResizeObserver(updateDisclosure).observe(currentCard);
 
 // Render snapshots without owning or mutating task state.
 export function renderReviews(state, pauseRequested = false) {
   const filter = $("review-filter").value;
+  $("filter-label").textContent = filter === "all" ? "筛选" : $("review-filter").selectedOptions[0].textContent;
   renderCurrent(state, pauseRequested, filter);
+  renderInbox(state.reviews);
   renderLists(state, filter);
 }
 
@@ -38,21 +61,31 @@ function renderCurrent(state, pauseRequested, filter) {
     currentPreviewKey = "";
     return;
   }
+  if (currentCard.dataset.reviewId !== current.id) {
+    currentCard.dataset.reviewId = current.id;
+    setExpanded(false);
+  }
+  $("current-status").textContent = current.publishState === "dispatching" ? "正在发布"
+    : current.confirmation ? "人工已确认 · 待发布"
+    : current.publishState ? "发布核验中" : state.callState?.status === "retry_wait" ? "等待重试" : "正在生成";
+  $("current-rating").textContent = stars(current.platformReview?.rating);
   const withdraw = $("current-withdraw");
   withdraw.hidden = !current.confirmation || current.publishState === "dispatching";
   withdraw.dataset.id = current.id;
   withdraw.dataset.version = current.confirmation?.version ?? "";
   $("current-text").textContent = reviewText(current);
-  $("current-product").textContent = productDescription(current);
+  $("current-product").textContent = [current.platformReview?.product.title, current.platformReview?.product.variant].filter(Boolean).join(" · ");
   $("current-product").hidden = !current.platformReview;
   renderReply($("current-reply-box"), current.reply, Boolean(current.confirmation));
-  $("current-media-button").hidden = !current.attachments.length;
+  $("current-media-button").hidden = current.attachments.length <= 3;
+  if (!$("current-media-button").hidden) $("current-media-button").textContent = "+" + (current.attachments.length - 3);
   $("current-media-button").dataset.id = current.id;
   const key = `${current.id}:${mediaKey(current.attachments)}`;
   if (key !== currentPreviewKey) {
-    renderMedia($("current-media"), current.attachments);
+    renderMedia($("current-media"), current.attachments.slice(0, 3));
     currentPreviewKey = key;
   }
+  requestAnimationFrame(updateDisclosure);
 }
 
 function productDescription(review) {
@@ -81,7 +114,7 @@ function routingDescription(routing) {
     ...routing.attempts.map(attempt => `${attempt.stage === "video" ? "视频模型" : "Haiku 回退"}：${attempt.outcome === "failed" ? FAILURE_REASONS[attempt.reasonCode] || "调用失败" : attempt.outcome === "manual" ? "转人工" : "生成成功"}${attempt.httpStatus ? `（HTTP ${attempt.httpStatus}）` : ""}${attempt.requestId ? `\n请求 ID：${attempt.requestId}` : ""}`)].join("\n");
 }
 
-function reviewCard(review, number, reading = false) {
+function reviewCard(review, reading) {
   const card = element("article", "review-card");
   card.dataset.reviewId = review.id;
   if (review.platformReview) {
@@ -91,16 +124,9 @@ function reviewCard(review, number, reading = false) {
       element("p", "", `店铺 ID：${review.source.shopId}\n评价 ID：${review.platformReview.reviewId}\n商品 ID：${review.platformReview.product.productId}\nSKU ID：${review.platformReview.product.skuId ?? "未知"}`));
     card.append(identity);
   }
-  if (number !== undefined) {
-    const heading = element("div", "card-heading");
-    heading.append(element("span", "review-number", `评价 ${String(number).padStart(2, "0")}`), statusBadge(review));
-    card.append(heading);
-  }
-  // Pending queue items already show their full text in the expanded summary.
-  if (number !== undefined || review.status !== "pending") {
-    const text = element("p", "review-text", reviewText(review));
-    card.append(text);
-  }
+  const text = element("p", "review-text", reviewText(review));
+  text.dir = "auto";
+  card.append(text);
   const actions = element("div", "card-actions");
   if (review.attachments.length) {
     actions.append(actionButton(`${review.attachments.length} 个附件 · 查看素材`, "media", review.id));
@@ -125,7 +151,7 @@ function reviewCard(review, number, reading = false) {
   if (actions.childElementCount) card.append(actions);
   if (review.reply) {
     const reply = element("div", "reply-box");
-    renderReply(reply, review.reply, Boolean(review.replySource && review.replySource !== "automatic"));
+    renderReply(reply, review.reply, Boolean(review.confirmation || (review.replySource && review.replySource !== "automatic")));
     card.append(reply);
   }
   if (review.generationRecord) {
@@ -158,36 +184,69 @@ function queueItem(review, number, open, reading) {
   const item = element("details", "queue-item");
   item.dataset.reviewId = review.id;
   item.dataset.status = review.status;
-  item.open = open;
+  item.open = Boolean(open);
   const summary = element("summary", "review-summary");
-  const copy = element("span", "queue-copy");
   const snippet = element("span", "review-snippet", reviewText(review));
-  if (review.status !== "pending") {
-    const meta = element("span", "review-meta");
-    meta.append(statusBadge(review));
-    if (number !== undefined) meta.append(element("span", "review-number", `评价 ${String(number).padStart(2, "0")}`));
-    copy.append(meta);
-  }
-  copy.append(snippet);
-  const chevron = element("img", "icon queue-chevron");
-  chevron.src = "icons/chevron-right.svg";
-  chevron.alt = "";
-  summary.append(copy);
+  snippet.dir = "auto";
+  summary.append(element("span", "review-number", String(number).padStart(3, "0")));
+  if (!review.text && review.platformReview?.rating) summary.append(element("span", "rating-stars", stars(review.platformReview.rating)));
+  summary.append(snippet);
+  if (review.status !== "pending") summary.append(statusBadge(review));
+  const chevron = icon("right");
+  chevron.classList.add("queue-chevron");
   if (review.attachments.length) {
     const count = element("span", "attachment-summary");
     count.setAttribute("aria-label", `${review.attachments.length} 个附件`);
-    const icon = element("img", "icon");
-    icon.src = "icons/image.svg";
-    icon.alt = "";
-    count.append(icon, document.createTextNode(review.attachments.length));
+    const image = element("img", "icon");
+    image.src = "icons/image.svg";
+    image.alt = "";
+    count.append(image, document.createTextNode(review.attachments.length));
     summary.append(count);
   }
   summary.append(chevron);
   item.append(summary);
-  const showDetails = () => item.append(reviewCard(review, undefined, reading));
-  if (open) showDetails();
-  else item.addEventListener("toggle", showDetails, { once: true });
+  const showDetails = () => item.append(reviewCard(review, reading));
+  if (open) {
+    showDetails();
+    item.querySelectorAll("details").forEach((detail, index) => { detail.open = !!open[index]; });
+  } else item.addEventListener("toggle", showDetails, { once: true });
   return item;
+}
+
+function renderInbox(reviews) {
+  const rows = [];
+  reviews.forEach((item, index) => {
+    if (item.status !== "manual") return;
+    rows.push([item.id, String(index + 1).padStart(3, "0"), stars(item.platformReview?.rating), manualCategoryLabel(item),
+      item.platformReview?.product.title || "未关联商品", reviewText(item), item.manualReason, hasManualDraft(item)]);
+  });
+  const key = JSON.stringify(rows);
+  if (key === inboxKey) return;
+  inboxKey = key;
+  const focused = $("manual-list").contains(document.activeElement) && document.activeElement.dataset.id;
+  $("manual-list").replaceChildren(...rows.map(([id, number, rating, category, title, text, reason, draft]) => {
+    const card = element("article", "inbox-row"), head = element("div", "card-heading");
+    head.append(element("span", "review-number", number), element("span", "rating-stars", rating), element("span", "category", category));
+    const button = actionButton(draft ? "继续处理" : "立即处理", "handle", id);
+    button.append(icon("right"));
+    const actions = element("div", "inbox-actions");
+    const why = element("span", "reason", reason);
+    why.title = reason;
+    actions.append(why, button);
+    const copy = element("p", "case-preview", text);
+    copy.dir = "auto";
+    card.append(head, element("h3", "review-product", title), copy);
+    if (draft) {
+      const saved = element("span", "saved", "已保存草稿");
+      saved.prepend(icon("check"));
+      actions.insertBefore(saved, button);
+      card.append(why);
+    }
+    card.append(actions);
+    return card;
+  }));
+  if (focused) [...$("manual-list").querySelectorAll("button")].find(node => node.dataset.id === focused)?.focus({ preventScroll: true });
+  $("manual-empty").hidden = rows.length > 0;
 }
 
 function renderLists(state, filter) {
@@ -197,14 +256,18 @@ function renderLists(state, filter) {
     (key, value) => key === "handling" ? undefined : value);
   if (key === renderedListKey) return; // Keep focus and disclosure state on unchanged snapshots.
   renderedListKey = key;
-  const expanded = new Set([...$("review-list").querySelectorAll("details[data-review-id][open]")].map(item => item.dataset.reviewId));
+  const expanded = new Map([...$("review-list").querySelectorAll(".queue-item[open]")].map(item => [
+    item.dataset.reviewId, [...item.querySelectorAll("details")].map(detail => detail.open),
+  ]));
   const focused = document.activeElement;
   const focusedReview = focused?.closest("details[data-review-id]")?.dataset.reviewId;
   const groups = { pending: [], failed: [], generated: [], replied: [], manual: [], skipped: [] };
+  const numbers = new Map();
   if (["all", "pending", "approved"].includes(filter)) groups.pending = pendingReviews(state)
-    .filter(review => filter === "all" || review.status === filter).map(review => ({ review }));
+    .filter(review => filter === "all" || review.status === filter);
   reviews.forEach((review, index) => {
-    if (review.status !== "pending") groups[review.status]?.push({ review, number: index + 1 });
+    numbers.set(review.id, index + 1);
+    if (review.status !== "pending") groups[review.status]?.push(review);
   });
   const sections = [];
   for (const [status, baseLabel] of Object.entries(groupLabels)) {
@@ -226,22 +289,14 @@ function renderLists(state, filter) {
       header.append(retry);
     }
     section.append(header);
-    if (items.length) section.append(...items.map(({ review, number }) => queueItem(review, number, expanded.has(review.id), state.reading)));
+    if (items.length) section.append(...items.map(review => queueItem(review, numbers.get(review.id), expanded.get(review.id), state.reading)));
     else section.append(element("p", "queue-empty", `暂无${status === "pending" && filter !== "approved" ? "待处理" : label}评价`));
     sections.push(section);
   }
+  const main = $("main-content");
+  const position = main.scrollTop;
   $("review-list").replaceChildren(...sections);
-  $("manual-list").replaceChildren(...groups.manual.map(({ review, number }) => {
-    const card = element("article", "review-card"), head = element("div", "card-heading");
-    head.append(element("strong", "", "评价 " + String(number).padStart(3, "0")),
-      element("span", "rating-stars", review.platformReview?.rating ? "★".repeat(review.platformReview.rating) : ""));
-    const button = actionButton("立即处理", "handle", review.id);
-    button.className = "button secondary";
-    card.append(head, element("div", "case-preview review-product", review.platformReview?.product.title || "未关联商品"),
-      element("p", "case-preview", reviewText(review)), element("p", "case-preview reason", review.manualReason), button);
-    return card;
-  }));
-  $("manual-empty").hidden = groups.manual.length > 0;
+  if (!$("view-tasks").hidden && position) main.scrollTop = position;
   if (focusedReview) {
     const row = [...$("review-list").querySelectorAll("details[data-review-id]")].find(item => item.dataset.reviewId === focusedReview);
     const target = focused.dataset.action ? [...(row?.querySelectorAll("button") || [])].find(button => button.dataset.action === focused.dataset.action) : row?.firstElementChild;

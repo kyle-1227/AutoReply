@@ -24,7 +24,20 @@ async function install({ root, installer, version, bytes, sha256 }) {
     const directories = await managedDirectories(root, bitRoot);
     const current = await readJson(join(root, "package.json"));
     const manifests = await Promise.all(directories.map(directory => readJson(join(directory, "manifest.json"))));
-    if ([current, ...manifests].some(file => compareVersions(version, file.version) < 0))
+    // The installed updater through 0.10.4 only understands three components.
+    // Compare the revision separately so the embedded worker can upgrade those installs.
+    const splitVersion = value => {
+      if (typeof value !== "string" || !/^(0|[1-9]\d*)(?:\.(0|[1-9]\d*)){2,3}$/.test(value))
+        throw updateError("更新版本格式无效。");
+      const parts = value.split(".");
+      if (parts.some(part => Number(part) > 65535)) throw updateError("更新版本格式无效。");
+      return { core: parts.slice(0, 3).join("."), revision: Number(parts[3] || 0) };
+    };
+    const target = splitVersion(version);
+    if ([current, ...manifests].some(file => {
+      const local = splitVersion(file.version);
+      return (compareVersions(target.core, local.core) || target.revision - local.revision) < 0;
+    }))
       throw updateError("有组件或受控扩展版本高于目标版本，已保留本机版本。");
     if (!directories.includes(join(root, "extension"))) throw updateError("安装目录中的扩展身份无法核对。");
 

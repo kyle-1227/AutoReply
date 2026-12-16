@@ -5,26 +5,31 @@
   const host = document.createElement("div");
   host.id = "autoreply-floating-badge";
   const root = host.attachShadow({ mode: "open" });
-  const style = document.createElement("style");
-  style.textContent = `
+  const style = new CSSStyleSheet();
+  style.replaceSync(`
     :host { all: initial !important; position: fixed !important; z-index: 2147483647 !important; left: var(--autoreply-left, auto) !important; right: var(--autoreply-right, 20px) !important; top: var(--autoreply-top, 40%) !important; display: block !important; width: max-content !important; color-scheme: light !important; }
     * { box-sizing: border-box; }
-    button { display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 116px; max-width: 180px; padding: 12px; border: 1px solid #e5e9e6; border-radius: 10px; background: #fff; color: #252b2a; font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; box-shadow: 0 2px 10px rgba(32,42,33,.06); cursor: grab; touch-action: none; user-select: none; }
-    button:hover { border-color: #b5c3b5; }
-    button:focus-visible { outline: 2px solid #52735e; outline-offset: 3px; }
+    button {
+      display: grid; grid-template-columns: 32px auto; align-items: center; text-align: left;
+      gap: 2px 8px; max-width: 210px; padding: 8px 10px 8px 8px; border: 1px solid #dfe6e2;
+      border-radius: 12px; background: #fff; color: #202925;
+      font: 12px/1.4 "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      box-shadow: 0 2px 8px #2029250f; cursor: grab; touch-action: none; user-select: none;
+    }
+    button:hover { border-color: #a1c6b5; }
+    button:focus-visible { outline: 2px solid #22664f; outline-offset: 3px; }
     button:active { cursor: grabbing; }
-    .logo { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 2px; padding-bottom: 6px; border-radius: 10px; color: #fff; background: #252b2a; font-size: 39px; font-weight: 600; line-height: 1; }
-    .logo i { position: absolute; right: 6px; top: 7px; width: 6px; height: 6px; background: #bccfbb; border-radius: 1px; }
-    .completion, .manual { white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .completion { color: #386650; }
-    .manual { color: #68716e; }
-    .manual.has-manual { color: #8b651b; }
-    .completion.paused { color: #8b651b; }
-    .completion.error { color: #a34d40; }
-    .completion.warning { color: #8b651b; white-space: normal; text-align: center; }
-    .error-message { max-width: 156px; color: #a34d40; font-size: 13px; }
+    .logo { grid-row: span 2; position: relative; display: grid; place-items: center; width: 32px; height: 32px; padding-bottom: 5px; border-radius: 8px; color: #fff; background: #252b2a; font-size: 28px; font-weight: 600; line-height: 1; }
+    .logo i { position: absolute; right: 4px; top: 5px; width: 5px; height: 5px; background: #bccfbb; border-radius: 1px; }
+    .completion, .manual { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .completion { color: #22664f; font-weight: 600; }
+    .manual { color: #64716b; }
+    .manual.has-manual, .completion.paused, .completion.warning { color: #a36313; }
+    .completion.error, .error-message { color: #b43c3c; }
+    .error-message { grid-column: 1/-1; overflow-wrap: anywhere; }
     [hidden] { display: none; }
-  `;
+  `);
+  root.adoptedStyleSheets = [style];
   const button = document.createElement("button");
   button.type = "button";
   button.title = "点击打开侧边栏，拖动调整位置";
@@ -42,7 +47,7 @@
   errorMessage.setAttribute("role", "alert");
   errorMessage.hidden = true;
   button.append(logo, completion, manual, errorMessage);
-  root.append(style, button);
+  root.append(button);
   let revision = -1;
   let taskId = null;
   let drag = null;

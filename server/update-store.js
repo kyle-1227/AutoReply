@@ -37,14 +37,15 @@ export async function liveClients(home, isAlive = processAlive) {
   return clients.filter(client => client && isAlive(client.pid));
 }
 export function version(value) {
-  if (typeof value !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) throw updateError("更新版本格式无效。");
+  if (typeof value !== "string" || !/^(0|[1-9]\d*)(?:\.(0|[1-9]\d*)){2,3}$/.test(value)) throw updateError("更新版本格式无效。");
   const parts = value.split(".").map(Number);
-  if (!parts.every(Number.isSafeInteger)) throw updateError("更新版本格式无效。");
+  if (parts.some(part => part > 65535)) throw updateError("更新版本格式无效。");
+  if (parts.length === 3) parts.push(0);
   return parts;
 }
 export function compareVersions(a, b) {
   const x = version(a), y = version(b);
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
   return 0;
 }
 export function extensionId(manifest) {

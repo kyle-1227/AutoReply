@@ -46,10 +46,12 @@ foreach ($file in (@('package.json') + $documentation)) { Copy-Item -LiteralPath
 & (Join-Path $PSScriptRoot 'build-libre-runtime.ps1') -Destination (Join-Path $runtime 'libretranslate') -PythonArchive $LibrePythonArchive -ExistingSitePackages $LibreSitePackages -Offline:$Offline
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $assemblyInfo = Join-Path (Split-Path -Parent $payload) 'AssemblyInfo.cs'
+$fileVersion = $metadata.version
+if (([version]$fileVersion).Revision -lt 0) { $fileVersion += '.0' }
 @"
 using System.Reflection;
-[assembly: AssemblyVersion("$($metadata.version).0")]
-[assembly: AssemblyFileVersion("$($metadata.version).0")]
+[assembly: AssemblyVersion("$fileVersion")]
+[assembly: AssemblyFileVersion("$fileVersion")]
 [assembly: AssemblyInformationalVersion("$($metadata.version)")]
 "@ | Set-Content -LiteralPath $assemblyInfo -Encoding UTF8
 & $compiler /nologo /target:winexe /reference:System.Security.dll /reference:System.Management.dll "/out:$(Join-Path $payload 'AutoReplyHost.exe')" (Join-Path $projectRoot 'installer\NativeHost.cs') $assemblyInfo
@@ -63,7 +65,7 @@ $hostManifest = [ordered]@{name='com.autoreply.workflow';description='AutoReply 
 $hostManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $payload 'native-host.json') -Encoding ASCII
 
 $outputFile = Join-Path $releaseRoot "AutoReply-Setup-$($metadata.version)-win-x64.exe"
-& $NsisCompiler "/DAPP_VERSION=$($metadata.version)" "/DPAYLOAD=$payload" "/DOUTPUT=$outputFile" (Join-Path $projectRoot 'installer\setup.nsi')
+& $NsisCompiler "/DAPP_VERSION=$($metadata.version)" "/DFILE_VERSION=$fileVersion" "/DPAYLOAD=$payload" "/DOUTPUT=$outputFile" (Join-Path $projectRoot 'installer\setup.nsi')
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 if ((Get-Item -LiteralPath $outputFile).Length -gt 300MB) { throw 'Bundle exceeds the existing updater size limit.' }
 Write-ReleaseIndex

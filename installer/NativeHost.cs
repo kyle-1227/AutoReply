@@ -87,7 +87,8 @@ class NativeHost {
   }
   static void Main(string[] args) {
     if (args.Length == 1 && args[0] == "--component-version") {
-      using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))) output.Write(typeof(NativeHost).Assembly.GetName().Version.ToString(3));
+      var version = typeof(NativeHost).Assembly.GetName().Version;
+      using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))) output.Write(version.ToString(version.Revision > 0 ? 4 : 3));
       return;
     }
     if (args.Length == 1 && args[0] == "--in-use") {

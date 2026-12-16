@@ -24,6 +24,33 @@ export function element(tag, className = "", text) {
   return node;
 }
 
+// Keep the sprite local to the extension and let the control supply its color.
+export function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "glyph");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "icons/workbench.svg#" + name);
+  svg.append(use);
+  return svg;
+}
+
+export function labelButton(button, name, label) {
+  if (button.dataset.icon === name && button.textContent === label) return;
+  button.dataset.icon = name;
+  button.replaceChildren(icon(name), label);
+}
+
+export function manualCategoryLabel(item) {
+  if (item.manualSource === "operator") return "人工标记";
+  return ({ product: "商品资料不足", after_sales: "售后问题", risk: "特殊风险", general: "需人工判断" })[item.manualCategory] || "转人工原因";
+}
+
+export function hasManualDraft(item) {
+  return Boolean(item.handling?.text || item.handling?.notes);
+}
+
 export function actionButton(label, action, id) {
   const button = element("button", "button text-button", label);
   button.type = "button";

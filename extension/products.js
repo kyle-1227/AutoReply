@@ -1,15 +1,19 @@
-import { $, element, actionButton, downloadJson, exportProductText } from "./ui.js";
+import { $, element, icon, labelButton, downloadJson, exportProductText } from "./ui.js";
 import { createQueue } from "./queue.js";
 import { CATEGORIES, CATEGORY_SOURCE_NAMES, categoryName, resolveCategory } from "./categories.js";
 import { initializeProductLinkPicker } from "./product-link-picker.js";
 
-export function initializeProducts({ notify, captureContext, initialDraft = {}, showPage }) {
+export function initializeProducts({ notify, captureContext, initialDraft = {}, renderSourceTitle, showPage }) {
   const form = $("product-form"), enqueueDraft = createQueue();
   let products = [], editingId = null, editingVersion = 0, busy = false, refreshing = false, locked = true, shop = null;
   let draftWrites = Promise.resolve(), refreshId = 0, operationId = 0;
   let refreshPromise = null, refreshAgain = false, contextLocked = null;
   let selectedCategories = [], revision = 0, categoryRevision = null, categoryOptionsKey = null;
   const fields = { name: "product-name", categoryId: "product-category", aliases: "product-aliases", skuNotes: "product-notes", details: "product-details", productIds: "product-platform-id" };
+  const search = $("product-search");
+  let previewId = null, editorRevision = 0, listScroll = 0;
+  const selectedProduct = () => products.find(item => item.id === (previewId || editingId));
+  const asText = value => Array.isArray(value) ? value.join("\n") : value || "";
   const currentProductIds = () => new Set($("product-platform-id").value.split(/[\n,，]/).map(id => id.trim()).filter(Boolean));
   const linkPicker = initializeProductLinkPicker({
     captureContext,
@@ -22,22 +26,44 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
     },
   });
   function values() { return Object.fromEntries(Object.entries(fields).map(([key, id]) => [key, $(id).value])); }
+  function hasChanges() {
+    const product = products.find(item => item.id === editingId);
+    return Object.entries(values()).some(([field, value]) => value !== asText(product?.[field]));
+  }
+  function updateResume() {
+    $("resume-product").hidden = !hasChanges();
+    $("resume-product").title = $("product-name").value || "未命名草稿";
+  }
   function saveDraft() {
+    updateResume();
     const scope = captureContext(), payload = { ...values(), editingId, editingVersion };
     draftWrites = enqueueDraft(() => scope.request("COMMAND", { command: "PRODUCT_DRAFT", payload }));
     draftWrites.catch(() => { if (scope.isCurrent()) showError("草稿保存失败，请重试。"); });
   }
-  function showError(message = "") { $("product-error").textContent = message; $("product-error").hidden = !message; }
+  function showError(message = "") {
+    $("product-error").textContent = message;
+    $("product-error").hidden = !message;
+    if (message && !$("view-products").hidden) $("product-error").scrollIntoView({ block: "nearest" });
+  }
   function failed(error) { if (!error.stalePage) showError(error.message); }
   function controls() {
     $("refresh-products").disabled = busy || refreshing;
-    $("refresh-products").textContent = refreshing ? "刷新中…" : "刷新";
+    labelButton($("refresh-products"), "refresh", refreshing ? "刷新中…" : "刷新");
     $("refresh-products").setAttribute("aria-busy", String(refreshing));
     $("open-categories").disabled = busy || refreshing || !shop;
-    $("categories-back").disabled = busy;
-    for (const node of document.querySelectorAll("#product-form input, #product-form textarea, #product-form select, #product-form button, #product-list button, #legacy-products button, #category-form input, #category-form button")) node.disabled = busy || locked;
+    $("categories-back").disabled = $("products-back").disabled = busy;
+    $("new-product").disabled = busy || refreshing || locked || !shop;
+    $("catalog-more").disabled = busy || refreshing || locked || !shop;
+    $("resume-product").disabled = busy || refreshing || !shop;
+    $("product-more").hidden = !selectedProduct() || locked;
+    $("delete-product").hidden = !!previewId;
+    $("delete-product").disabled = busy || refreshing || locked;
+    $("export-product").disabled = busy || refreshing || locked;
+    for (const button of $("product-list").querySelectorAll("button")) button.disabled = busy || refreshing;
+    $("product-backup").disabled = busy || locked || !shop;
+    for (const node of document.querySelectorAll("#product-form input, #product-form textarea, #product-form select, #product-form button, #legacy-products button, #category-form input, #category-form button")) node.disabled = busy || locked;
     $("skip-categories").disabled = busy;
-    for (const node of $("product-transfer").querySelectorAll("button, input")) node.disabled = busy || locked || !shop;
+    for (const node of $("product-transfer").querySelectorAll("button")) node.disabled = busy || locked || !shop;
     linkPicker.updateControls();
   }
   function categoryPreview() {
@@ -63,41 +89,118 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
   }
   function restoreDraft(draft = {}) {
     linkPicker.close();
+    editorRevision++;
     editingId = draft.editingId || null; editingVersion = draft.editingVersion || 0;
-    for (const [key, id] of Object.entries(fields)) $(id).value = Array.isArray(draft[key]) ? draft[key].join("\n") : draft[key] || "";
+    for (const [key, id] of Object.entries(fields)) $(id).value = asText(draft[key]);
     categoryPreview();
-    $("products-title").textContent = editingId ? "编辑产品资料" : "添加产品资料";
-    $("save-product").textContent = editingId ? "保存修改" : "保存产品资料";
+    $("save-product").textContent = editingId ? "保存修改" : "保存商品资料";
     $("reset-product").textContent = editingId ? "取消编辑" : "清空表单";
+    updateResume();
     showError();
   }
+
+  function renderList() {
+    const normalize = value => value.normalize("NFKC").toLowerCase().trim();
+    const term = normalize(search.value);
+    const matches = products.filter(item => !term || [item.name, ...item.aliases, ...item.productIds].some(value => normalize(value).includes(term)));
+    $("products-empty").textContent = term ? "没有匹配的商品" : "暂无商品资料";
+    $("products-empty").hidden = matches.length > 0;
+    $("product-list").replaceChildren(...matches.map(product => {
+      const row = element("button", "product-row");
+      row.type = "button";
+      row.dataset.id = product.id;
+      row.disabled = busy || refreshing;
+      const copy = element("span", "product-copy");
+      const info = element("span", "product-meta");
+      const count = product.productIds.length;
+      info.append(element("span", "", categoryName(resolveCategory(product, selectedCategories).id)),
+        element("span", count ? "bound" : "", count ? `已绑定 ${count} 个 ID` : "未绑定 ID"));
+      copy.append(element("strong", "", product.name), info);
+      row.append(copy, icon("right"));
+      return row;
+    }));
+  }
+
+  // A locked catalog remains browsable without loading saved material into the draft.
+  function renderPreview(product) {
+    $("products-title").textContent = product.name;
+    const rows = [
+      ["主要类目", categoryName(resolveCategory(product, selectedCategories).id)],
+      ["名称与别名", product.aliases], ["规格说明", product.skuNotes],
+      ["商品 ID", product.productIds], ["商品公共资料", product.details],
+    ];
+    $("product-readonly").replaceChildren(...rows.flatMap(([label, value]) => [element("dt", "", label), element("dd", "", asText(value) || "未设置")]));
+  }
+
+  function shopLabel() {
+    if (!shop) return "";
+    try {
+      const [platform, market, shopId] = JSON.parse(shop);
+      return platform === "tiktok_shop" && market && shopId ? `${market} · 店铺 ${shopId}` : "";
+    } catch { return ""; }
+  }
+
+  function showList() {
+    previewId = null;
+    $("product-readonly").replaceChildren();
+    editorRevision++;
+    $("product-editor").hidden = true;
+    if ($("product-actions").matches(":popover-open")) $("product-actions").hidePopover();
+    $("catalog-list").hidden = false;
+    updateResume();
+    if (!$("view-products").hidden) $("main-content").scrollTop = listScroll;
+  }
+
+  function openEditor(product, resume = false) {
+    if (busy || refreshing || !shop || (locked && !product && !resume)) return;
+    listScroll = $("main-content").scrollTop;
+    previewId = locked && product ? product.id : null;
+    if (previewId) renderPreview(product);
+    else {
+      const sameDraft = product && product.id === editingId && hasChanges();
+      if (!resume && !sameDraft) {
+        const discard = hasChanges();
+        if (discard && !confirm("切换商品将丢弃尚未保存的修改，确认继续？")) return;
+        restoreDraft(product ? { ...product, editingId: product.id, editingVersion: product.version } : {});
+        if (discard) saveDraft();
+      }
+      $("products-title").textContent = editingId ? "编辑商品资料" : "新增商品资料";
+    }
+    $("catalog-list").hidden = true;
+    $("product-editor").hidden = false;
+    $("product-readonly").hidden = !previewId;
+    form.hidden = !!previewId;
+    controls();
+    $("main-content").scrollTop = 0;
+    $(locked ? "products-back" : "product-name").focus({ preventScroll: true });
+  }
+
   function render() {
     renderCategorySelect();
-    $("shop-category-summary").textContent = selectedCategories.length ? `已选 ${selectedCategories.length} 类` : "未设置";
+    $("shop-category-summary").textContent = selectedCategories.length;
     $("shop-category-summary").title = selectedCategories.map(categoryName).join("、") || "未设置时使用全品类基础规则";
     $("product-count").textContent = products.length;
-    $("products-empty").hidden = products.length > 0;
-    $("product-list").replaceChildren(...products.map(product => {
-      const card = element("article", "review-card");
-      card.append(element("h3", "product-name", product.name));
-      const used = resolveCategory(product, selectedCategories);
-      card.append(element("p", "product-sku", categoryName(used.id)));
-      if (product.aliases.length) card.append(element("p", "product-sku", product.aliases.join(" / ")));
-      if (product.productIds.length) card.append(element("p", "product-sku", `已关联 ${product.productIds.length} 条商品链接`));
-      card.append(element("p", "product-details", product.details));
-      if (product.skuNotes) card.append(element("p", "product-details", product.skuNotes));
-      const actions = element("div", "card-actions");
-      actions.append(actionButton("编辑", "edit", product.id), actionButton("导出 TXT", "txt", product.id), actionButton("删除", "delete", product.id));
-      card.append(actions); return card;
-    }));
+    renderList();
+    if (previewId) {
+      const product = selectedProduct();
+      if (product) renderPreview(product);
+      else showList();
+    }
+    updateResume();
     controls();
     linkPicker.render();
   }
   function applyCatalog(data) {
-    if (shop && shop !== data.shop) restoreDraft();
-    shop = data.shop; products = data.products; locked = contextLocked ?? data.locked;
+    if (shop && shop !== data.shop) {
+      search.value = "";
+      listScroll = 0;
+      restoreDraft();
+      showList();
+    }
+    shop = data.shop; products = data.products; locked = !!(contextLocked || data.locked);
+    renderSourceTitle();
     selectedCategories = data.categoryIds || []; revision = data.revision || 0;
-    $("products-status").textContent = data.message || (locked ? "任务运行中，资料只读" : "当前店铺环境的资料");
+    $("products-status").textContent = data.message || (locked ? "任务运行中，商品资料仅可查看" : "");
     render();
     $("legacy-products").replaceChildren(...(data.legacyProducts || []).map(item => {
       const button = element("button", "button secondary", `导入旧资料：${item.name}`);
@@ -148,10 +251,15 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
     if (busy || locked) return;
     try {
       await persist("SAVE", { ...values(), id: editingId, version: editingVersion });
-      restoreDraft(); saveDraft(); notify("商品资料已保存。");
+      restoreDraft(); saveDraft(); showList(); notify("商品资料已保存。");
     } catch (error) { failed(error); }
   });
-  $("reset-product").addEventListener("click", () => { restoreDraft(); saveDraft(); });
+  $("reset-product").addEventListener("click", () => {
+    if (hasChanges() && !confirm("放弃尚未保存的修改？")) return;
+    const editing = Boolean(editingId);
+    restoreDraft(); saveDraft();
+    if (editing) showList();
+  });
   $("export-products").addEventListener("click", async () => {
     try {
       const { backup } = await captureContext().request("PRODUCTS", { action: "EXPORT" });
@@ -172,22 +280,32 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       showError(); notify("本店资料已导入。");
     } catch (error) { failed(error); }
   });
-  $("product-list").addEventListener("click", async event => {
-    const button = event.target.closest("[data-action]");
-    if (!button || busy || locked) return;
-    const product = products.find(item => item.id === button.dataset.id);
-    if (!product) return;
-    if (button.dataset.action === "txt") return exportProductText(product);
-    if (button.dataset.action === "edit") {
-      restoreDraft({ ...product, editingId: product.id, editingVersion: product.version });
-      saveDraft(); $("product-name").focus(); return;
-    }
-    if (!confirm(`删除“${product.name}”的资料？`)) return;
+  search.addEventListener("input", renderList);
+  $("products-back").addEventListener("click", () => {
+    showList();
+    search.focus({ preventScroll: true });
+  });
+  $("new-product").addEventListener("click", () => openEditor(null));
+  $("resume-product").addEventListener("click", () => openEditor(null, true));
+  $("product-list").addEventListener("click", event => {
+    const button = event.target.closest("button[data-id]");
+    const product = products.find(item => item.id === button?.dataset.id);
+    if (product) openEditor(product);
+  });
+  $("export-product").addEventListener("click", () => {
+    const product = selectedProduct();
+    if (product) exportProductText(product);
+  });
+  $("delete-product").addEventListener("click", async () => {
+    const product = selectedProduct();
+    if (!product || locked || busy || previewId) return;
+    if (!confirm(`删除“${product.name}”的资料和当前编辑草稿？`)) return;
     try {
-      await persist("DELETE", { id: product.id, version: product.version });
-      if (editingId === product.id) { restoreDraft(); saveDraft(); }
+      await persist("DELETE", { id: product.id, version: editingVersion });
+      restoreDraft(); saveDraft(); showList();
     } catch (error) { failed(error); }
   });
+  $("import-txt").addEventListener("click", () => $("product-file").click());
   // TXT is plain product material: its name supplies a default title, never hidden instructions.
   $("product-file").addEventListener("change", async event => {
     const file = event.target.files[0]; event.target.value = "";
@@ -196,8 +314,10 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
     try {
       showError();
       if (!/\.txt$/i.test(file.name) || file.size > 400000) throw new Error("请选择不超过 400 KB 的 UTF-8 TXT 文件。");
+      const target = editorRevision;
       const bytes = await file.arrayBuffer();
       scope.check();
+      if (target !== editorRevision || locked || busy) return;
       let text;
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
       catch { throw new Error("文件编码无法识别，请另存为 UTF-8 TXT 后重新导入。"); }
@@ -207,7 +327,7 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       saveDraft();
     } catch (error) { failed(error); }
   });
-  form.addEventListener("input", saveDraft);
+  form.addEventListener("input", event => { if (event.target.type !== "file") saveDraft(); });
   $("product-category").addEventListener("change", categoryPreview);
   $("category-options").append(...CATEGORIES.map(item => {
     const label = element("label"), input = element("input"); input.type = "checkbox"; input.name = "category"; input.value = item.id;
@@ -240,25 +360,29 @@ export function initializeProducts({ notify, captureContext, initialDraft = {}, 
       if (await refresh()) notify(products.length ? "已刷新本店资料。" : "当前环境暂无本店资料；如其他电脑已保存，请先完成 BitBrowser 环境同步。");
     } catch (error) { failed(error); }
   });
-  $("open-products").addEventListener("click", () => { locked = true; controls(); void refresh(); });
   chrome.runtime.onMessage.addListener(message => {
     if (message.type === "PRODUCTS_CHANGED" && (!message.shops || message.shops.includes(shop)) &&
         (!$("view-products").hidden || !$("view-categories").hidden)) void refresh(captureContext(), true);
   });
   renderCategorySelect(); restoreDraft(initialDraft); controls();
-  return { restoreDraft, refresh, flushDrafts: () => draftWrites,
+  return {
+    restoreDraft, refresh, shopLabel, flushDrafts: () => draftWrites,
+    openList() { showList(); void refresh(); },
     setLocked(value) {
       contextLocked = typeof value === "boolean" ? value : null;
       if (contextLocked === null || locked === contextLocked) return;
       locked = contextLocked; controls();
-      if (shop) $("products-status").textContent = locked ? "任务运行中，资料只读" : "当前店铺环境的资料";
+      if (shop) $("products-status").textContent = locked ? "任务运行中，商品资料仅可查看" : "";
     },
     setContext(draft = {}) {
       refreshId++; operationId++;
       refreshPromise = null; refreshAgain = false; contextLocked = null;
       products = []; shop = null; selectedCategories = []; revision = 0; categoryRevision = null; locked = true; busy = false; refreshing = false;
       renderCategorySelect();
-      restoreDraft(draft); render();
+      search.value = "";
+      listScroll = 0;
+      $("products-status").textContent = "正在识别当前店铺…";
+      restoreDraft(draft); showList(); render();
       $("legacy-products").replaceChildren();
       if (!$("view-categories").hidden) showPage("products");
     },

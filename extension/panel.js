@@ -1,7 +1,7 @@
 import { counts, processedCount, MANUAL_REASON, isActive, isFinished, emptyTask } from "./model.js";
 import { addFiles, releaseFile, releaseAllFiles, renderMedia } from "./media.js";
 import { initializeProducts } from "./products.js";
-import { $, element, sendMessage } from "./ui.js";
+import { $, icon, labelButton, sendMessage } from "./ui.js";
 import { createQueue } from "./queue.js";
 import { isReviewPage } from "./review-reader.js";
 import { manualPanel } from "./manual-panel.js";
@@ -10,8 +10,10 @@ import { formatCost } from "./cost-store.js";
 import { shopKey } from "./product-catalog.js";
 import { COST_TRACKING_VERSION } from "./protocol.js";
 import { initializeUpdates } from "./updates.js";
+import { CATEGORY_RULES_VERSION } from "./categories.js";
 
-const tabs = ["tasks", "add", "manual"];
+const tabs = ["tasks", "manual", "products"];
+const primaryTab = name => ({ add: "tasks", categories: "products" })[name] || name;
 const productTabs = ["products", "categories"];
 const enqueueDraft = createQueue();
 const enqueueSnapshot = createQueue();
@@ -24,7 +26,7 @@ let productEditor = null;
 let panelPort = null;
 let initialized = false;
 let activeTab = "tasks";
-let lastReviewTab = "tasks";
+const scrollPositions = new Map();
 let draftAttachments = [];
 let draftWrites = Promise.resolve();
 let controlBusy = false;
@@ -37,6 +39,12 @@ let savingKey = false;
 let suspending = false;
 let latestBindingRevision = 0;
 let switchingPage = false;
+document.querySelectorAll("[data-icon]").forEach(node => node.prepend(icon(node.dataset.icon)));
+document.addEventListener("click", event => {
+  const menu = event.target.closest(".menu:popover-open");
+  if (menu && event.target.closest("button")) menu.hidePopover();
+}, true);
+
 const manual = manualPanel({ command, captureContext, notify, onAction, getState: () => state });
 
 function notify(message) {
@@ -95,7 +103,12 @@ function applySnapshot(next, restoreDraft = false) {
       return;
     }
     if (changedTask) pageMedia.set(context.taskId, { draftAttachments, attachments: state.reviews.flatMap(item => item.attachments), expiresAt: context.expiresAt });
-    if (changedPage || changedTask || changedShop) manual.close();
+    if (changedPage || changedTask || changedShop) {
+      manual.close();
+      scrollPositions.clear();
+      $("main-content").scrollTop = 0;
+      document.querySelectorAll(".menu:popover-open").forEach(menu => menu.hidePopover());
+    }
     context = next;
     state = next.state;
     switchingPage = false;
@@ -167,32 +180,86 @@ async function command(name, payload) {
 }
 
 function switchTab(name, focus = false) {
-  if (name !== activeTab) $(`view-${activeTab}`).querySelectorAll("video").forEach(video => video.pause());
+  const main = $("main-content");
+  const changed = name !== activeTab;
+  if (changed) {
+    $(`view-${activeTab}`).querySelectorAll("video").forEach(video => video.pause());
+    scrollPositions.set(activeTab, main.scrollTop);
+    $("toast").hidden = true;
+  }
   activeTab = name;
-  const productsOpen = productTabs.includes(name);
-  if (tabs.includes(name)) lastReviewTab = name;
-  $("open-products").setAttribute("aria-expanded", String(productsOpen));
   for (const tab of tabs) {
-    const selected = tab === name;
+    const selected = tab === primaryTab(name);
     $(`tab-${tab}`).setAttribute("aria-selected", String(selected));
     $(`tab-${tab}`).tabIndex = selected ? 0 : -1;
   }
-  $("quick-add").hidden = name === "add";
   renderAccess();
-  if (focus) (name === "categories" ? $("categories-back") : productsOpen ? $("product-name") : $(`tab-${name}`)).focus();
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if (name === "products") productEditor?.openList();
+  if (focus) {
+    const target = name === "categories" ? "categories-back" : name === "add" ? "review-text" : `tab-${name}`;
+    $(target).focus({ preventScroll: true });
+  }
+  if (changed && name !== "products") main.scrollTop = scrollPositions.get(name) || 0;
 }
 
-function renderAccess() {
+// Reading and publishing always use distinct buttons and commands.
+function renderTaskActions(blocked, unavailable, reviewPage, totals) {
+  const running = isActive(state) || state?.reading;
+  const away = Boolean(context?.sourceAway);
+  const runnable = state && state.status !== "completed" &&
+    (totals.pending || (state.mode === "llm" && state.status === "paused"));
+  const readFirst = !running && !runnable;
+  document.querySelector(".control-dock").hidden = blocked || activeTab !== "tasks";
+  $("return-rating").hidden = !away;
+  $("return-inline").hidden = activeTab === "tasks";
+  $("pause-inline").hidden = activeTab === "tasks" || !running || away;
+  $("pause-inline").disabled = controlBusy || pauseRequested;
+  $("run-button").hidden = away || readFirst;
+  $("read-reviews").hidden = away || !readFirst;
+  $("read-reviews").disabled = blocked || unavailable || !context?.pageReady || readBusy || controlBusy || running || !reviewPage;
+  labelButton($("read-reviews"), "read", readBusy ? "正在读取…" : "读取未回复");
+  $("read-reviews").title = reviewPage ? "读取全部评分的未回复评价，不提交店铺回复" : "请在 TikTok Shop 马来西亚站或新加坡站商品评分页打开插件";
+  $("reread").hidden = away || readFirst || running || !reviewPage;
+  $("reread").disabled = $("read-reviews").disabled;
+  $("end-button").hidden = !context?.bound || state?.reading;
+  $("end-button").disabled = controlBusy;
+  $("clear-button").hidden = !state?.reviews.length || running;
+  $("task-menu").querySelector("[data-go]").hidden = running || !!state?.reviews.length;
+  $("task-menu").querySelector("[data-command]").hidden = state?.mode === "llm" || running;
+  $("task-more").hidden = !document.querySelector("#task-menu button:not([hidden]):not(:disabled)");
+  if ($("task-more").hidden && $("task-menu").matches(":popover-open")) $("task-menu").hidePopover();
+}
+
+function renderComponent() {
+  const info = context?.component;
+  const outdated = info?.status === "ready" &&
+    (info.costTrackingVersion !== COST_TRACKING_VERSION || info.categoryRulesVersion !== CATEGORY_RULES_VERSION);
+  $("component-status").textContent = [info?.componentVersion && "v" + info.componentVersion, info?.message].filter(Boolean).join(" · ");
+  $("component-notice").hidden = !info || info.status === "checking" || (info.status === "ready" && !outdated);
+  $("component-message").textContent = outdated ? "请更新本机组件，以使用最新的费用和商品类目规则。" : info?.message || "";
+  $("component-action").textContent = info?.status === "missing-key" && info.canSaveKey ? "模型账户" : "版本更新";
+  $("settings-button").classList.toggle("needs-action", !$("component-notice").hidden);
+}
+
+function renderSourceTitle() {
+  if (!context?.source) return;
+  const shop = state?.reviewSource;
+  const label = shop ? `${shop.market} · 店铺 ${shop.shopId}` : productTabs.includes(activeTab) && productEditor?.shopLabel();
+  $("source-title").textContent = label || context.source.title || "当前页面";
+  $("source-page").textContent = [label, context.source.title].filter(Boolean).join("\n");
+}
+
+function renderAccess(totals = state && counts(state)) {
   const blocked = Boolean(context?.busy || context?.valid === false);
   const unavailable = !initialized || switchingPage || context?.updating || suspending;
   const reviewPage = isReviewPage(context?.source?.url);
   document.querySelectorAll("[data-initializing]").forEach(node => { node.inert = unavailable; });
   $("context-notice").hidden = !blocked;
+  if (blocked) $("toast").hidden = true;
   $("source-card").hidden = blocked || !context?.source;
   $("source-away").hidden = blocked || !context?.sourceAway;
   $("return-rating").disabled = !initialized || switchingPage;
-  for (const id of ["open-products", "suspend-button", "open-account"]) $(id).disabled = blocked || unavailable;
+  for (const id of ["suspend-button", "open-account"]) $(id).disabled = blocked || unavailable;
   $("save-account").disabled = savingKey || !context?.component?.canSaveKey || (state?.mode === "llm" && isActive(state));
   $("save-account").textContent = savingKey ? "正在保存…" : "保存 API Key";
   $("cancel-account").disabled = savingKey;
@@ -202,14 +269,10 @@ function renderAccess() {
       : context.component.status === "ready" ? "当前电脑已配置 API Key。填写新 Key 可替换。" : "当前电脑尚未配置 API Key。"
     : context?.component?.status === "ready" || context?.component?.status === "missing-key"
       ? "请先更新本机组件，以支持在插件内保存 API Key。" : context?.component?.message || "正在检查本机组件…";
-  $("read-reviews").disabled = blocked || unavailable || !context?.pageReady || readBusy || state?.reading || isActive(state) || !reviewPage;
-  $("read-reviews").textContent = state?.reading ? "正在读取…" : "读取未回复";
-  $("read-reviews").title = reviewPage ? "读取全部评分的未回复评价，不提交店铺回复" : "请在 TikTok Shop 马来西亚站或新加坡站商品评分页打开插件";
-  document.querySelector(".tabs").hidden = blocked || productTabs.includes(activeTab);
-  for (const name of [...tabs, ...productTabs]) $(`view-${name}`).hidden = blocked || name !== activeTab;
-  // Keep Pause available while processing; idle forms have their own actions.
-  document.querySelector(".control-dock").hidden = blocked ||
-    (["add", "manual", ...productTabs].includes(activeTab) && !isActive(state) && !state?.reading);
+  document.querySelector(".tabs").hidden = blocked;
+  for (const name of [...tabs, "add", "categories"]) $(`view-${name}`).hidden = blocked || name !== activeTab;
+  renderTaskActions(blocked, unavailable, reviewPage, totals);
+  $("component-notice").hidden ||= blocked;
   if (blocked) {
     $("context-notice-title").textContent = context.busy?.sameShop ? "本店任务已在其他页面打开"
       : context.busy ? "此窗口正在使用" : context.expired ? "记录已自动清理" : "来源页面已改变";
@@ -223,12 +286,10 @@ function renderAccess() {
     $("context-return").textContent = context.busy?.sourceAway ? "返回评价页" : "返回任务页";
   } else if (context?.source) {
     $("source-label").textContent = context.bound ? "固定处理的页面" : "准备使用的页面";
-    $("source-title").textContent = context.source.title;
+    renderSourceTitle();
     $("source-title").title = `${context.bound ? "固定处理" : "准备使用"}：${context.source.title}\n${context.source.url}`;
     $("source-url").textContent = context.source.url;
     $("source-url").title = context.source.url;
-    $("end-button").hidden = !context.bound;
-    $("end-button").disabled = controlBusy;
   }
 }
 
@@ -278,10 +339,10 @@ function render() {
   renderCosts();
   if (!state) return;
   const totals = counts(state);
-  $("component-status").textContent = context?.component?.message || "";
+  renderComponent();
   const running = isActive(state) || state.reading;
   const [status, action, accessibleAction = action] = taskLabels(running, totals.failed);
-  const displayStatus = pauseRequested ? "paused" : state.status;
+  const displayStatus = pauseRequested || context.sourceAway ? "paused" : running ? "running" : state.status;
   $("count-pending").textContent = totals.waiting;
   $("count-approved").textContent = totals.approved;
   $("count-replied").textContent = totals.replied;
@@ -289,11 +350,14 @@ function render() {
   $("result-count-label").textContent = replyLabel;
   $("replied-filter").textContent = replyLabel;
   $("read-summary").textContent = state.reviewSource
-    ? `已读取 ${state.pagination?.readCount ?? state.pagination?.total ?? 0} 条未回复评价` : "";
+    ? `已读取 ${state.pagination?.readCount ?? state.pagination?.total ?? 0} 条` : totals.total ? `已添加 ${totals.total} 条` : "尚未读取";
   document.querySelectorAll('[data-command="SAMPLES"]').forEach(button => { button.hidden = state.mode === "llm"; });
   $("count-manual").textContent = totals.manual;
   $("count-skipped").textContent = totals.skipped;
   $("count-failed").textContent = totals.failed;
+  for (const metric of document.querySelectorAll(".stat-value")) metric.classList.toggle("zero", metric.textContent === "0");
+  $("empty-guide").textContent = isReviewPage(context.source?.url) ? "读取店铺的未回复评价后，可在这里查看处理进度。" : "请在 TikTok Shop 马来西亚站或新加坡站的商品评分页打开插件。";
+  $("add-note").textContent = state.mode === "llm" ? "店铺任务仅支持添加文字，真实评价附件请从店铺读取。" : "添加的评价仅用于演示，不会在店铺发布。";
   $("failed-filter").hidden = !totals.failed;
   if (!totals.failed && $("review-filter").value === "failed") $("review-filter").value = "all";
   $("manual-tab-count").textContent = totals.manual;
@@ -308,20 +372,20 @@ function render() {
   $("progress-value").textContent = `${processed}/${totals.total}`;
   $("manual-summary").hidden = state.status !== "completed" || !totals.manual;
   $("manual-summary").textContent = `本轮自动处理已完成，仍有 ${totals.manual} 条待人工评价。`;
-  $("clear-all").hidden = !totals.manual && !totals.approved && !state.reviews.some(r => r.publishState === "checking");
+  $("clear-all").hidden = running || (!totals.manual && !totals.approved && !state.reviews.some(r => r.publishState === "checking"));
   $("clear-all").disabled = running;
   manual.render();
   $("clear-button").disabled = running;
   $("error-banner").hidden = !state.error && !state.endReason;
   $("error-banner").textContent = state.error || state.endReason;
-  $("run-button").textContent = action;
-  $("run-button").disabled = controlBusy || switchingPage || context.sourceAway || (!running && context.bound && !context.pageReady) ||
+  labelButton($("run-button"), running ? "pause" : "play", action);
+  $("run-button").disabled = controlBusy || (readBusy && !running) || switchingPage || context.sourceAway || (!running && context.bound && !context.pageReady) ||
     (!running && state.mode === "llm" && (!context.pageReady || !isReviewPage(context.source?.url))) ||
     (!running && !totals.pending && !(state.mode === "llm" && state.status === "paused")) || state.status === "completed";
   $("run-button").setAttribute("aria-label", accessibleAction);
   renderReviews(state, pauseRequested);
   renderRecovery();
-  renderAccess();
+  renderAccess(totals);
 }
 
 function saveDraft() {
@@ -361,21 +425,25 @@ function updateManualField() {
   $("add-button").textContent = $("manual-check").checked ? "加入待人工清单" : "加入待处理列表";
 }
 
-function showMedia(id) {
+function showMedia(id, index = 0) {
   const review = state.reviews.find(item => item.id === id);
   if (!review) return;
   mediaReviewId = id;
   $("reselect-button").hidden = Boolean(review.platformReview);
   renderMedia($("dialog-media"), review.attachments);
   $("media-dialog").showModal();
+  $("dialog-media").children[index]?.scrollIntoView({ block: "nearest" });
 }
 
 document.querySelector(".tabs").addEventListener("click", event => {
   const button = event.target.closest("[data-tab]");
   if (button) switchTab(button.dataset.tab, true);
 });
-$("open-products").addEventListener("click", () => switchTab("products", true));
 initializeUpdates({ componentVersion: () => context?.component?.componentVersion });
+$("component-action").addEventListener("click", () => {
+  const info = context?.component;
+  $(info?.status === "missing-key" && info.canSaveKey ? "open-account" : "open-updates").click();
+});
 $("open-account").addEventListener("click", () => {
   $("account-error").hidden = true;
   $("account-dialog").showModal();
@@ -408,7 +476,6 @@ $("account-form").addEventListener("submit", async event => {
 });
 $("account-dialog").addEventListener("close", () => { $("account-key").value = ""; });
 $("account-dialog").addEventListener("cancel", event => { if (savingKey) event.preventDefault(); });
-$("products-back").addEventListener("click", () => switchTab(lastReviewTab, true));
 $("suspend-button").addEventListener("click", onAction(async () => {
   if (suspending) return;
   const scope = captureContext();
@@ -431,7 +498,7 @@ document.querySelector(".tabs").addEventListener("keydown", event => {
   const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
   if (!keys.includes(event.key)) return;
   event.preventDefault();
-  const current = tabs.indexOf(activeTab);
+  const current = tabs.indexOf(primaryTab(activeTab));
   const index = event.key === "Home" ? 0 : event.key === "End" ? 2 :
     (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
   switchTab(tabs[index], true);
@@ -441,6 +508,7 @@ document.addEventListener("click", onAction(async event => {
   const button = event.target.closest("button");
   if (!button || button.disabled) return;
   if (button.dataset.go) switchTab(button.dataset.go, true);
+  if (button.dataset.cancel) $(button.dataset.cancel).click();
   if (button.dataset.close) $(button.dataset.close).close();
   if (button.dataset.command) {
     button.disabled = true;
@@ -463,6 +531,9 @@ document.addEventListener("click", onAction(async event => {
     notify("已恢复至待处理队列。");
   }
   if (button.dataset.action === "media") showMedia(button.dataset.id);
+  if (button.dataset.action === "preview-media") {
+    showMedia(button.closest("[data-review-id]").dataset.reviewId, [...button.parentElement.children].indexOf(button));
+  }
   if (["retry", "retry-all"].includes(button.dataset.action)) {
     button.disabled = true;
     try {
@@ -496,23 +567,27 @@ async function controlTask(action) {
   finally { if (scope.isCurrent()) { controlBusy = false; pauseRequested = false; render(); } }
 }
 $("run-button").addEventListener("click", onAction(() => controlTask(isActive(state) || state.reading ? "PAUSE" : "START")));
+$("pause-inline").addEventListener("click", onAction(() => {
+  if (isActive(state) || state?.reading) return controlTask("PAUSE");
+}));
+$("reread").addEventListener("click", () => $("read-reviews").click());
 $("read-reviews").addEventListener("click", onAction(async () => {
   if (readBusy) return;
   const scope = captureContext();
   readBusy = true;
-  renderAccess();
+  render();
   try {
     await command("READ_REVIEWS");
     switchTab("tasks");
     notify(`已读取 ${state.pagination.readCount ?? state.pagination.total} 条未回复评价。开始任务后，符合规则的回复将公开发布。`);
-  } finally { if (scope.isCurrent()) { readBusy = false; renderAccess(); } }
+  } finally { if (scope.isCurrent()) { readBusy = false; render(); } }
 }));
 $("end-button").addEventListener("click", onAction(() => controlTask("END")));
 
 $("context-return").addEventListener("click", onAction(async () => {
   await request("RETURN_SOURCE", { taskId: context.busy.taskId });
 }));
-$("return-rating").addEventListener("click", onAction(() => request("RETURN_SOURCE")));
+for (const id of ["return-rating", "return-inline"]) $(id).addEventListener("click", onAction(() => request("RETURN_SOURCE")));
 
 $("import-legacy").addEventListener("click", onAction(async () => {
   await command("IMPORT_LEGACY");
@@ -626,7 +701,7 @@ async function initialize() {
   await applySnapshot(response.snapshot, true);
   if (context?.contextId) {
     connectPanel();
-    productEditor = initializeProducts({ notify, captureContext, initialDraft: context.productDraft, showPage: name => switchTab(name, true) });
+    productEditor = initializeProducts({ notify, captureContext, initialDraft: context.productDraft, renderSourceTitle, showPage: name => switchTab(name, true) });
     productEditor.setLocked(context.catalogLocked);
   }
   initialized = true;

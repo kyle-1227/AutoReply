@@ -23,7 +23,7 @@ function asset(release, name) {
 export async function checkRelease(installed, signal) {
   version(installed);
   const release = await json(`${REPO}/releases/latest`, signal);
-  if (release.draft || release.prerelease || typeof release.tag_name !== "string" || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) throw updateError("没有可用的正式发布版本。");
+  if (release.draft || release.prerelease || typeof release.tag_name !== "string" || !release.tag_name.startsWith("v")) throw updateError("没有可用的正式发布版本。");
   const target = release.tag_name.slice(1);
   if (compareVersions(target, installed) < 0) return { version: target, available: false, message: "本地版本领先于正式发布，不会降级。" };
   const installer = asset(release, `AutoReply-Setup-${target}-win-x64.exe`), metadata = asset(release, "CURRENT.json");

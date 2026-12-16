@@ -9,24 +9,36 @@
     <link rel="stylesheet" href="panel.css">
     <script type="module" src="panel.js"></script>
   </head>
-  <body>
+  <body class="workbench">
     <header class="app-header">
-      <h1 class="brand">AutoReply</h1>
-      <button id="open-updates" type="button" class="button secondary header-action" aria-controls="update-dialog" aria-haspopup="dialog">版本更新</button>
-      <div class="header-actions">
-        <button id="open-products" type="button" class="button secondary header-action" aria-controls="view-products view-categories" aria-expanded="false" disabled>添加产品资料</button>
+      <div class="brand-row">
+        <h1 class="brand"><img width="26" height="26" src="icons/icon-32.png" alt="">AutoReply</h1>
+        <button id="settings-button" type="button" class="button icon-button" data-icon="settings" aria-label="设置" title="设置" popovertarget="settings-menu"></button>
+        <div id="settings-menu" class="menu" popover>
+          <button id="open-account" type="button" class="button" data-icon="account" aria-haspopup="dialog" disabled>模型账户</button>
+          <button id="open-updates" type="button" class="button" data-icon="refresh" aria-controls="update-dialog" aria-haspopup="dialog">版本更新</button>
+          <div class="component-info"><strong>本机组件</strong><p id="component-status" role="status"></p></div>
+        </div>
         <div class="suspend-control">
-          <button id="suspend-button" type="button" class="button secondary header-action" aria-describedby="suspend-help" disabled>挂起<img src="icons/chevron-right.svg" class="icon" alt=""></button>
-          <span id="suspend-help" class="suspend-tooltip" role="tooltip">收起侧边栏，任务继续在原评价页运行。悬浮 logo 跟随本窗口浏览的网页，显示完成进度和待人工数量；点击后返回原任务页。</span>
+          <button id="suspend-button" type="button" class="button secondary" data-icon="suspend" aria-describedby="suspend-help" disabled>挂起</button>
+          <span id="suspend-help" class="suspend-tooltip" role="tooltip">收起侧栏，任务继续在原评价页运行。点击浮标可返回原任务页。</span>
         </div>
       </div>
+      <nav class="tabs" role="tablist" aria-label="插件页面" inert data-initializing>
+        <button id="tab-tasks" role="tab" aria-selected="true" aria-controls="view-tasks view-add" data-tab="tasks">任务</button>
+        <button id="tab-manual" role="tab" aria-selected="false" aria-controls="view-manual" data-tab="manual" tabindex="-1">待人工 <span id="manual-tab-count" class="tab-count" hidden>0</span></button>
+        <button id="tab-products" role="tab" aria-selected="false" aria-controls="view-products view-categories" data-tab="products" tabindex="-1">商品资料</button>
+      </nav>
+      <section id="source-card" class="source-card" aria-label="任务来源页" inert data-initializing hidden>
+        <span id="source-label" class="visually-hidden">准备使用的页面</span>
+        <button id="source-button" class="button" popovertarget="source-details" data-icon="store" aria-labelledby="source-label source-title">
+          <span id="source-title"></span><span data-icon="down"></span>
+        </button>
+        <div id="source-details" class="menu" popover><strong id="source-page"></strong><p id="source-url" class="source-url"></p></div>
+        <span id="run-status" class="run-status" role="status">未开始</span>
+        <button id="pause-inline" type="button" class="button text-button" data-icon="pause" hidden>暂停</button>
+      </section>
     </header>
-
-    <nav class="tabs" role="tablist" aria-label="插件页面" inert data-initializing>
-      <button id="tab-tasks" role="tab" aria-selected="true" aria-controls="view-tasks" data-tab="tasks" tabindex="0">任务</button>
-      <button id="tab-add" role="tab" aria-selected="false" aria-controls="view-add" data-tab="add" tabindex="-1">添加评价</button>
-      <button id="tab-manual" role="tab" aria-selected="false" aria-controls="view-manual" data-tab="manual" tabindex="-1">待人工 <span id="manual-tab-count" class="tab-count" hidden>0</span></button>
-    </nav>
 
     <main id="main-content" inert data-initializing>
       <div id="error-banner" class="notice notice-error" role="alert" hidden></div>
@@ -35,24 +47,15 @@
         <p id="context-notice-text"></p>
         <button id="context-return" type="button" class="button primary">返回任务页</button>
       </section>
-      <section id="source-card" class="source-card" aria-label="任务来源页" hidden>
-        <span id="source-label" class="visually-hidden">准备使用的页面</span>
-        <div class="source-heading">
-          <div class="source-identity">
-            <details class="source-details" aria-labelledby="source-label source-title"><summary><span id="source-title"></span><img src="icons/chevron-right.svg" class="icon source-chevron" alt=""></summary><p id="source-url" class="source-url"></p></details>
-            <span id="run-status" class="run-status" role="status">未开始</span>
-          </div>
-          <button id="end-button" type="button" class="button secondary" hidden>结束任务</button>
-        </div>
-      </section>
-
-      <section id="source-away" class="notice source-away" role="status" hidden>
-        <p>来源页已离开，等待返回</p>
-        <button id="return-rating" type="button" class="button secondary">返回评价页</button>
-      </section>
-
+      <div id="component-notice" class="notice" role="status" hidden>
+        <span id="component-message"></span>
+        <button id="component-action" class="button text-button" type="button" aria-haspopup="dialog">版本更新</button>
+      </div>
+      <div id="source-away" class="notice" role="status" hidden>
+        来源页已离开，等待返回
+        <button id="return-inline" type="button" class="button text-button">返回评价页</button>
+      </div>
       <section id="view-tasks" role="tabpanel" aria-labelledby="tab-tasks">
-        <div class="reader-controls"><button id="read-reviews" type="button" class="button secondary" disabled>读取未回复</button><button id="open-account" type="button" class="button text-button" disabled>模型账户</button><span id="component-status" role="status"></span></div>
         <section class="task-overview" aria-label="任务进度">
           <div class="processed-stat">
             <span id="read-summary" role="status"></span>
@@ -68,48 +71,61 @@
           </div>
           <p id="manual-summary" class="inline-status" hidden></p>
           <div class="costs-row" aria-label="API 费用">
-            <div class="cost-metric" tabindex="0" aria-describedby="task-cost-help"><span class="stat-label">本次任务费用</span><span id="task-cost" class="cost-value" aria-live="polite" aria-atomic="true">—</span><span id="task-cost-help" class="cost-tooltip" role="tooltip">演示任务不调用模型 API。</span></div>
-            <div class="cost-metric" tabindex="0" aria-describedby="shop-cost-help"><span class="stat-label">本店累计费用</span><span id="shop-cost" class="cost-value" aria-live="polite" aria-atomic="true">—</span><span id="shop-cost-help" class="cost-tooltip" role="tooltip">识别店铺后显示费用。</span></div>
+            <div class="cost-metric" tabindex="0" aria-describedby="task-cost-help"><span class="stat-label" title="本次任务费用">本次</span><span id="task-cost" class="cost-value" aria-live="polite" aria-atomic="true">—</span><span id="task-cost-help" class="cost-tooltip" role="tooltip">演示任务不调用模型 API。</span></div>
+            <div class="cost-metric" tabindex="0" aria-describedby="shop-cost-help"><span class="stat-label" title="本店累计费用">累计</span><span id="shop-cost" class="cost-value" aria-live="polite" aria-atomic="true">—</span><span id="shop-cost-help" class="cost-tooltip" role="tooltip">识别店铺后显示费用。</span></div>
           </div>
         </section>
 
-        <div class="queue-heading"><h2>评价队列</h2><select id="review-filter" aria-label="筛选评价"><option value="all">全部评价</option><option value="pending">待处理</option><option value="approved">人工待发布</option><option id="failed-filter" value="failed" hidden>生成失败</option><option value="generated">已生成待确认</option><option id="replied-filter" value="replied">模拟已回复</option><option value="manual">待人工</option><option value="skipped">已跳过</option></select></div>
+        <div class="queue-heading">
+          <h2>评价队列</h2>
+          <button id="quick-add" type="button" class="button text-button" data-icon="plus" data-go="add">添加评价</button>
+          <label class="filter-button" data-icon="filter"><span id="filter-label">筛选</span>
+            <select id="review-filter" aria-label="筛选评价"><option value="all">全部评价</option><option value="pending">待处理</option><option value="approved">人工待发布</option><option id="failed-filter" value="failed" hidden>生成失败</option><option value="generated">已生成待确认</option><option id="replied-filter" value="replied">模拟已回复</option><option value="manual">待人工</option><option value="skipped">已跳过</option></select>
+          </label>
+        </div>
 
         <button id="import-legacy" type="button" class="button secondary" hidden>恢复旧版记录</button>
         <p id="retention-status" class="notice" role="status" hidden></p>
         <div id="task-empty" class="empty-state">
           <h3>暂无评价</h3>
-          <button type="button" class="button primary" data-go="add">添加一条评价</button>
+          <p id="empty-guide">打开店铺商品评分页，读取未回复评价。</p>
           <button type="button" class="button text-button" data-command="SAMPLES">载入演示评价</button>
         </div>
 
         <div id="task-content" hidden>
           <article id="current-card" class="current-card" hidden>
             <div class="card-heading">
-              <h3>当前评价</h3>
-              <button id="current-media-button" type="button" class="button text-button current-media-action" data-action="media" title="查看或重新选择素材" hidden><img src="icons/image.svg" class="icon" alt=""><span class="visually-hidden">查看或重新选择素材</span></button>
+              <h3 id="current-status" class="run-status">当前评价</h3>
+              <span id="current-rating" class="rating-stars"></span>
+              <button type="button" id="expand-current" class="button icon-button" data-icon="down" aria-expanded="false" aria-controls="current-text current-product current-reply-box" aria-label="展开全文" hidden></button>
             </div>
             <p id="current-product" class="review-product"></p>
-            <p id="current-text" class="review-text"></p>
-            <div id="current-media" class="media-grid compact-media"></div>
+            <p id="current-text" class="review-text" dir="auto"></p>
+            <div class="current-attachments">
+              <div id="current-media" class="media-grid compact-media"></div>
+              <button id="current-media-button" type="button" class="button text-button" data-action="media" aria-label="查看全部素材" hidden></button>
+            </div>
             <button id="current-withdraw" type="button" class="button text-button" data-action="withdraw" hidden>撤回到待人工</button>
             <div id="current-reply-box" class="reply-box" hidden></div>
           </article>
 
           <div id="review-list" class="review-list"></div>
-          <div class="list-actions"><button type="button" class="button text-button" data-command="SAMPLES">再添加演示评价</button><button id="clear-button" type="button" class="button text-button danger-text">清空记录</button><button id="clear-all" type="button" class="button text-button danger-text" hidden>全部清空</button></div>
         </div>
-
       </section>
 
-      <section id="view-add" role="tabpanel" aria-labelledby="tab-add" hidden>
-        <div class="section-heading"><h2>添加评价</h2></div>
+      <section id="view-add" role="tabpanel" aria-labelledby="add-title" hidden>
+        <div class="section-heading">
+          <button class="button back" type="button" data-go="tasks" data-icon="back">返回任务</button>
+          <button class="button text-button" type="button" data-command="SAMPLES">载入演示评价</button>
+        </div>
+        <h2 id="add-title">添加评价</h2>
+        <p id="add-note" class="case-meta"></p>
         <form id="review-form" novalidate>
           <label class="field-label" for="review-text">评价文字</label>
           <textarea id="review-text" rows="5" placeholder="输入评价文字"></textarea>
 
           <div class="field-title"><span class="field-label">图片 / 视频</span><span id="attachment-count" class="muted">0 个附件</span></div>
-          <input id="file-input" class="visually-hidden" type="file" accept="image/*,video/*" multiple aria-label="选择评价图片或视频">
+          <input id="file-input" hidden type="file" accept="image/*,video/*" multiple aria-label="选择评价图片或视频">
           <button id="drop-zone" class="drop-zone" type="button">
             <img src="icons/image-plus.svg" class="upload-icon" alt="">
             <strong>选择或拖入图片／视频</strong>
@@ -119,7 +135,7 @@
           <div class="manual-option"><label class="checkbox-label"><input id="manual-check" type="checkbox"><span>这条评价交给人工处理</span></label></div>
           <div id="manual-reason-field" hidden><label class="field-label" for="manual-reason">标记原因</label><textarea id="manual-reason" rows="2" placeholder="输入标记原因"></textarea></div>
           <p id="form-error" class="inline-error" role="alert" hidden></p>
-          <div class="form-actions"><button id="add-button" type="submit" class="button primary">加入待处理列表</button><button type="button" class="button secondary" data-go="tasks">返回任务</button></div>
+          <div class="form-actions"><button id="add-button" type="submit" class="button primary">加入待处理列表</button></div>
         </form>
       </section>
 
@@ -130,20 +146,23 @@
           <div id="manual-list" class="review-list"></div>
         </div>
         <article id="manual-detail" hidden>
-          <div class="section-heading"><button id="manual-back" class="button text-button">‹ 返回待人工</button><span id="manual-index"></span></div>
+          <div class="section-heading"><button id="manual-back" class="button back" data-icon="back">返回待人工</button><span id="manual-index"></span></div>
           <div class="case-section">
             <div class="card-heading"><strong id="manual-number"></strong><span id="manual-rating" class="rating-stars"></span></div>
             <h2 id="manual-product"></h2>
-            <p id="manual-ids" class="case-meta"></p>
-            <div class="case-actions"><button id="manual-locate" class="button secondary">定位店铺评价</button><button id="manual-materials" class="button secondary" aria-controls="manual-product-view">查看商品资料</button></div>
-            <div class="case-field">
-              <p id="manual-match" class="case-meta"></p>
-              <button id="translation-settings" type="button" class="button text-button">翻译设置</button>
+            <details id="manual-identity">
+              <summary id="manual-match" class="case-meta"></summary>
+              <p id="manual-matched-name" class="case-meta"></p>
+              <p id="manual-ids" class="case-meta"></p>
+            </details>
+            <div class="case-actions">
+              <button id="manual-locate" type="button" class="button" data-icon="locate">定位店铺评价</button>
+              <button id="manual-materials" type="button" class="button" aria-controls="manual-product-view">查看商品资料</button>
             </div>
             <div id="manual-product-view" hidden>
               <div id="case-matched" hidden>
                 <p id="manual-facts" class="case-copy"></p>
-                <button id="case-export" class="button text-button">导出本款 TXT</button>
+                <button id="case-export" class="button text-button" data-icon="download">导出本款 TXT</button>
                 <label class="checkbox-label"><input type="checkbox" id="case-merge">补充本店商品公共资料</label>
                 <div id="case-merge-fields" hidden>
                   <label for="case-extra">新增商品事实</label>
@@ -170,58 +189,95 @@
             </div>
           </div>
           <div class="case-section">
-            <h3>买家评价</h3>
+            <div class="case-field"><h3>买家评价</h3><div id="review-tools" class="translation-tools"></div></div>
             <p id="manual-original" class="case-copy" dir="auto"></p>
             <div id="review-translation" class="translation-controls"></div>
-            <div id="manual-media" class="media-grid"></div>
+            <div id="manual-media" class="media-grid compact-media"></div>
+            <div id="language-options" class="menu" popover>
+              <button id="translation-settings" type="button" class="button" data-icon="settings">翻译设置</button>
+            </div>
             <div class="manual-reason"><strong id="manual-category">转人工原因</strong><span id="manual-why"></span></div>
           </div>
           <div class="case-section">
             <label for="handling-notes">人工处理意见</label>
-            <textarea id="handling-notes" maxlength="4000" rows="3" placeholder="补充已核实的情况，仅供本条评价使用"></textarea>
+            <textarea id="handling-notes" maxlength="4000" rows="2" placeholder="补充已核实的情况，仅供本条评价使用" aria-describedby="manual-hint"></textarea>
             <div class="case-actions">
               <button class="button secondary" id="manual-assist">重新生成</button>
               <button class="button text-button" id="manual-cancel" hidden>取消生成</button>
             </div>
-            <p class="case-meta" id="manual-hint">仅用于本次草稿。确认发布前，买家看不到回复。</p>
-            <div class="case-field"><label for="handling-reply">最终回复</label><span id="manual-length">0 / 300</span></div>
+            <p class="visually-hidden" id="manual-hint">仅用于本次草稿。确认发布前，买家看不到回复。</p>
+            <div class="case-field"><label for="handling-reply">最终回复</label><div id="reply-tools" class="translation-tools"></div></div>
             <textarea id="handling-reply" maxlength="300" rows="4" placeholder="输入公开回复，确认后才会发布" dir="auto"></textarea>
             <div id="reply-translation" class="translation-controls"></div>
-            <p id="manual-status" class="case-meta" role="status"></p>
-            <div class="case-actions"><button id="manual-save" class="button secondary">保存草稿</button><button id="manual-publish" class="button primary">确认并加入发布队列</button></div>
+            <div class="draft-line"><p id="manual-status" class="case-meta" role="status"></p><span id="manual-length">0 / 300</span></div>
             <div class="case-actions"><button id="manual-external" class="button text-button">已在店铺处理</button><button id="manual-skip" class="button text-button">无需回复</button></div>
           </div>
         </article>
       </section>
 
-      <section id="view-products" aria-labelledby="products-title" hidden>
-        <div class="section-heading"><h2 id="products-title">添加产品资料</h2><div class="header-actions"><button id="refresh-products" type="button" class="button secondary" title="重新读取本店资料。其他电脑的更新需先完成 BitBrowser 环境同步。" disabled>刷新</button><button id="products-back" type="button" class="button text-button">返回</button></div></div>
-        <div class="catalog-toolbar"><button id="open-categories" type="button" class="button secondary" aria-controls="view-categories" disabled>店铺类目</button><span id="shop-category-summary">未设置</span></div>
-        <form id="product-form" novalidate>
-          <div class="product-field"><label class="field-label" for="product-name">产品名称</label><input id="product-name" type="text" placeholder="输入产品名称" required></div>
-          <div class="product-field"><label class="field-label" for="product-category">主要类目</label><select id="product-category" aria-label="商品主要类目"></select></div>
-          <p id="products-status" class="product-field muted" role="status">正在识别当前店铺…</p>
-          <div class="product-field"><label class="field-label" for="product-aliases">识别名称 / 别名（可选，一行一个）</label><textarea id="product-aliases" rows="2" placeholder="例如 Konjac Rice"></textarea></div>
-          <div class="product-field"><label class="field-label" for="product-notes">规格简要说明（可选）</label><textarea id="product-notes" rows="2"></textarea></div>
-          <details class="product-field">
-            <summary>明确关联商品 ID（可选）</summary>
-            <div class="product-id-tools"><button id="recognize-product-ids" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="product-link-dialog" disabled>识别本店商品</button></div>
-            <label class="field-label" for="product-platform-id">同款多个商品 ID，一行一个</label>
-            <textarea id="product-platform-id" rows="2"></textarea>
-          </details>
-          <div class="product-field"><label class="field-label" for="product-file">导入 TXT 资料</label><input id="product-file" type="file" accept=".txt,text/plain"></div>
-          <div class="product-field"><label class="field-label" for="product-details">产品公共资料</label><textarea id="product-details" rows="7" placeholder="填写适用于全部规格的材质、使用方法、注意事项等" required></textarea></div>
-          <p id="product-error" class="inline-error" role="alert" hidden></p>
-          <div class="form-actions"><button id="save-product" type="submit" class="button primary" disabled>保存产品资料</button><button id="reset-product" type="button" class="button secondary">清空表单</button></div>
-        </form>
-        <div class="list-heading"><h3>已保存的产品 <span id="product-count" class="muted">0</span></h3></div>
-        <p id="products-empty" class="small-empty">暂无产品资料</p>
-        <div id="product-list" class="review-list"></div><div id="legacy-products" class="form-actions"></div>
-        <div id="product-transfer" class="form-actions"><button id="export-products" type="button" class="button secondary" disabled>导出本店资料</button><button id="import-products" type="button" class="button secondary" disabled>导入资料备份</button><input id="product-backup" type="file" accept=".json,application/json" hidden></div>
+      <section id="view-products" role="tabpanel" aria-labelledby="tab-products" hidden>
+        <p id="products-status" class="muted" role="status">正在识别当前店铺…</p>
+        <p id="product-error" class="inline-error" role="alert" hidden></p>
+        <div id="catalog-list">
+          <div class="section-heading">
+            <h2>商品资料 <span id="product-count" class="muted">0</span></h2>
+            <button id="new-product" type="button" class="button primary" data-icon="plus" disabled>新增</button>
+          </div>
+          <label class="search-field" data-icon="search">
+            <input id="product-search" type="search" aria-label="搜索商品名称、别名或商品 ID" placeholder="搜索商品名称、别名或商品 ID">
+          </label>
+          <div class="catalog-toolbar">
+            <button id="open-categories" type="button" class="button" data-icon="list" aria-controls="view-categories" disabled>店铺类目 <span id="shop-category-summary">0</span></button>
+            <button id="refresh-products" type="button" class="button" title="重新读取本店资料。其他电脑的更新需先完成 BitBrowser 环境同步。" disabled>刷新</button>
+            <button id="catalog-more" type="button" class="button" popovertarget="product-transfer">更多<span data-icon="down"></span></button>
+          </div>
+          <div id="product-transfer" class="menu" popover>
+            <button id="export-products" type="button" class="button" data-icon="download" disabled>导出本店资料</button>
+            <button id="import-products" type="button" class="button" data-icon="upload" disabled>导入资料备份</button>
+            <div id="legacy-products"></div>
+          </div>
+          <input id="product-backup" type="file" accept=".json,application/json" hidden>
+          <button id="resume-product" type="button" class="button" data-icon="edit" hidden>继续编辑</button>
+          <p id="products-empty" class="small-empty" role="status">暂无商品资料</p>
+          <div id="product-list"></div>
+        </div>
+        <div id="product-editor" hidden>
+          <div class="section-heading">
+            <button id="products-back" type="button" class="button back" data-icon="back">返回商品资料</button>
+            <button id="product-more" type="button" class="button icon-button" data-icon="more" aria-label="更多商品操作" popovertarget="product-actions"></button>
+          </div>
+          <div id="product-actions" class="menu" popover>
+            <button id="export-product" class="button" type="button" data-icon="download">导出已保存的 TXT</button>
+            <button id="delete-product" class="button danger-text" type="button" data-icon="trash">删除商品资料</button>
+          </div>
+          <h2 id="products-title">新增商品资料</h2>
+          <dl id="product-readonly" hidden></dl>
+          <form id="product-form" novalidate>
+            <div class="product-field"><label class="field-label" for="product-name">商品名称</label><input id="product-name" type="text" placeholder="输入商品名称" required></div>
+            <div class="product-field"><label class="field-label" for="product-category">主要类目</label><select id="product-category" aria-label="商品主要类目"></select></div>
+            <div class="product-field"><label class="field-label" for="product-aliases">名称与别名 <span class="muted">每行一个，可选</span></label><textarea id="product-aliases" rows="2" placeholder="例如 Mini Blender"></textarea></div>
+            <div class="product-field"><label class="field-label" for="product-notes">规格说明 <span class="muted">可选</span></label><textarea id="product-notes" rows="2" placeholder="颜色、尺寸或包装规格"></textarea></div>
+            <div class="product-group">
+              <div class="field-title"><label for="product-platform-id">商品 ID</label>
+                <button id="recognize-product-ids" type="button" class="button text-button" data-icon="search" aria-haspopup="dialog" aria-controls="product-link-dialog" disabled>识别本店商品</button>
+              </div>
+              <textarea id="product-platform-id" rows="3" placeholder="同款可绑定多个商品 ID，每行一个"></textarea>
+            </div>
+            <div class="product-group">
+              <div class="field-title"><label for="product-details">商品公共资料</label>
+                <button id="import-txt" type="button" class="button text-button" data-icon="upload">导入 TXT</button>
+              </div>
+              <input id="product-file" type="file" accept=".txt,text/plain" hidden>
+              <textarea id="product-details" rows="6" placeholder="填写适用于全部规格的材质、使用方法、注意事项等" required></textarea>
+            </div>
+            <div class="form-actions"><button id="save-product" type="submit" class="button primary" disabled>保存商品资料</button><button id="reset-product" type="button" class="button secondary">清空表单</button></div>
+          </form>
+        </div>
       </section>
 
       <section id="view-categories" aria-labelledby="categories-title" hidden>
-        <div class="section-heading"><h2 id="categories-title">店铺经营类目</h2><button id="categories-back" type="button" class="button text-button">返回产品资料</button></div>
+        <div class="section-heading"><button id="categories-back" type="button" class="button back" data-icon="back">返回商品资料</button></div>
+        <h2 id="categories-title">店铺经营类目</h2>
         <form id="category-form">
           <fieldset id="category-options" class="category-options" aria-label="选择经营类目"></fieldset>
           <p id="category-error" class="inline-error" role="alert" hidden></p>
@@ -230,18 +286,34 @@
       </section>
     </main>
 
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <footer class="control-dock" inert data-initializing>
-      <div class="dock-actions"><button id="run-button" type="button" class="button primary" disabled>开始演示</button><button id="quick-add" type="button" class="button secondary" data-go="add">添加评价</button></div>
+      <button id="return-rating" type="button" class="button primary" data-icon="back" hidden>返回评价页</button>
+      <button id="read-reviews" type="button" class="button primary" disabled>读取未回复</button>
+      <button id="run-button" type="button" class="button primary" hidden disabled>开始演示</button>
+      <button id="task-more" type="button" class="button secondary icon-button" data-icon="more" title="更多操作" aria-label="更多任务操作" popovertarget="task-menu" hidden></button>
+      <div id="task-menu" class="menu above" popover>
+        <button id="reread" type="button" class="button" data-icon="refresh">重新读取</button>
+        <button type="button" class="button" data-icon="plus" data-go="add">添加评价</button>
+        <button type="button" class="button" data-command="SAMPLES">载入演示评价</button>
+        <button id="end-button" type="button" class="button danger-text" data-icon="stop" hidden>结束任务</button>
+        <button id="clear-button" type="button" class="button danger-text" data-icon="trash">清空记录</button>
+        <button id="clear-all" type="button" class="button danger-text" data-icon="trash" hidden>全部清空</button>
+      </div>
+    </footer>
+    <footer class="manual-dock" inert data-initializing>
+      <button id="manual-save" type="button" class="button secondary">保存草稿</button>
+      <button id="manual-publish" type="button" class="button primary">确认并加入发布队列</button>
     </footer>
 
     <dialog id="manual-dialog" aria-labelledby="manual-dialog-title">
-      <form id="manual-dialog-form"><h2 id="manual-dialog-title">标记为待人工</h2><label class="field-label" for="dialog-reason">标记原因</label><textarea id="dialog-reason" rows="3" placeholder="输入标记原因"></textarea><div class="form-actions"><button type="submit" class="button primary">确认标记</button><button type="button" class="button secondary" data-close="manual-dialog">取消</button></div></form>
+      <form id="manual-dialog-form"><div class="card-heading"><h2 id="manual-dialog-title">标记为待人工</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="manual-dialog"></button></div><label class="field-label" for="dialog-reason">标记原因</label><textarea id="dialog-reason" rows="3" placeholder="输入标记原因"></textarea><div class="form-actions"><button type="submit" class="button primary">确认标记</button><button type="button" class="button secondary" data-close="manual-dialog">取消</button></div></form>
     </dialog>
 
-    <dialog id="media-dialog" aria-labelledby="media-dialog-title"><div class="card-heading"><h2 id="media-dialog-title">评价素材</h2><button type="button" class="button text-button" data-close="media-dialog">关闭</button></div><div id="dialog-media" class="media-grid"></div><button id="reselect-button" type="button" class="button secondary">重新选择附件</button></dialog>
+    <dialog id="media-dialog" aria-labelledby="media-dialog-title"><div class="card-heading"><h2 id="media-dialog-title">评价素材</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="media-dialog"></button></div><div id="dialog-media" class="media-grid"></div><button id="reselect-button" type="button" class="button secondary">重新选择附件</button></dialog>
     <input id="reselect-input" type="file" accept="image/*,video/*" multiple hidden>
     <dialog id="product-link-dialog" aria-labelledby="product-link-title">
-      <div class="card-heading"><h2 id="product-link-title">选择同款商品链接</h2><button type="button" class="button text-button" data-close="product-link-dialog">关闭</button></div>
+      <div class="card-heading"><h2 id="product-link-title">选择同款商品链接</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="product-link-dialog"></button></div>
       <p id="product-link-status" class="muted product-link-status" role="status"></p>
       <div id="product-link-results" hidden>
         <label class="visually-hidden" for="product-link-search">按商品标题或 ID 搜索</label>
@@ -256,7 +328,7 @@
       </div>
     </dialog>
     <dialog id="update-dialog" aria-labelledby="update-title">
-      <div class="card-heading"><h2 id="update-title">版本更新</h2><button type="button" class="button text-button" data-close="update-dialog">关闭</button></div>
+      <div class="card-heading"><h2 id="update-title">版本更新</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="update-dialog"></button></div>
       <dl class="version-details">
         <div><dt>插件版本</dt><dd id="extension-version">—</dd></div>
         <div><dt>本机组件</dt><dd id="component-version">—</dd></div>
@@ -276,7 +348,7 @@
     </dialog>
     <dialog id="translation-dialog" aria-labelledby="translation-title">
       <form id="translation-form">
-        <h2 id="translation-title">本地翻译设置</h2>
+        <div class="card-heading"><h2 id="translation-title">本地翻译设置</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-cancel="translation-cancel"></button></div>
         <p class="case-meta">通过本机 LibreTranslate 翻译。尚未运行时，可从 Windows 开始菜单打开「AutoReply → 启动本地翻译」。</p>
         <p id="translation-config-status" class="case-meta" role="status"></p>
         <label class="field-label" for="translation-port">LibreTranslate 端口</label>
@@ -289,7 +361,7 @@
     </dialog>
     <dialog id="account-dialog" aria-labelledby="account-title">
       <form id="account-form" novalidate>
-        <h2 id="account-title">模型账户</h2>
+        <div class="card-heading"><h2 id="account-title">模型账户</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-cancel="cancel-account"></button></div>
         <p id="account-status" class="product-field" role="status"></p>
         <div class="product-field"><label class="field-label" for="account-key">OpenRouter API Key</label><input id="account-key" type="password" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="填写新的 API Key" aria-describedby="account-help"></div>
         <p id="account-help" class="product-field muted">加密保存在当前电脑，供本机各浏览器环境使用。留空取消即可保留原 Key。</p>
@@ -297,6 +369,5 @@
         <div class="form-actions"><button id="save-account" type="submit" class="button primary">保存 API Key</button><button id="cancel-account" type="button" class="button secondary" data-close="account-dialog">取消</button></div>
       </form>
     </dialog>
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </body>
 </html>
