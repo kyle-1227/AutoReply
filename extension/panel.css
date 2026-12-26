@@ -123,6 +123,12 @@ button, .filter-button { transition: color 120ms, background-color 120ms, border
 .menu.above { position-area: top span-left; }
 .menu .button { display: flex; width: 100%; justify-content: flex-start; gap: var(--gap); padding-inline: 12px; border-radius: 6px; }
 #source-details { position-area: bottom span-right; padding: 12px; }
+#shop-alias-form { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+#shop-alias-form input { width: 100%; }
+#shop-alias-form small, #shop-alias-status { color: var(--muted); font-size: 12px; }
+.shop-alias-actions { display: flex; gap: 6px; }
+.shop-alias-actions .button { width: auto; justify-content: center; padding-inline: 10px; }
+#shop-alias-status:empty { display: none; }
 #settings-menu { width: min(62vw, 208px); }
 .component-info { border-top: 1px solid var(--line); padding: 10px 12px 8px; margin-top: 4px; color: var(--muted); font-size: var(--small); }
 .component-info strong { color: var(--ink); }

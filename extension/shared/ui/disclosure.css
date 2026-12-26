@@ -1,0 +1,41 @@
+/* Native disclosure, dialog and popover transitions keep focus and top-layer behavior. */
+@supports (interpolate-size: allow-keywords) {
+  details { interpolate-size: allow-keywords; }
+  details::details-content {
+    block-size: 0;
+    overflow: clip;
+    transition: block-size 220ms ease, content-visibility 220ms allow-discrete;
+  }
+  details[open]::details-content { block-size: auto; }
+}
+dialog, [popover] {
+  opacity: 0;
+  translate: 0 -5px;
+  transition: opacity 180ms ease, translate 200ms ease,
+    display 200ms allow-discrete, overlay 200ms allow-discrete;
+}
+dialog[open], [popover]:popover-open {
+  opacity: 1;
+  translate: 0 0;
+  @starting-style { opacity: 0; translate: 0 -5px; }
+}
+dialog::backdrop {
+  opacity: 0;
+  transition: opacity 180ms ease, display 200ms allow-discrete, overlay 200ms allow-discrete;
+}
+dialog[open]::backdrop {
+  opacity: 1;
+  @starting-style { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  details::details-content, dialog, [popover], dialog::backdrop { transition: none !important; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #main-content > [role="tabpanel"]:not([hidden]) {
+    animation: panel-appear 180ms ease-out;
+  }
+  @keyframes panel-appear {
+    from { opacity: .35; }
+    to { opacity: 1; }
+  }
+}

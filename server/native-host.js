@@ -4,6 +4,7 @@ import { ReplyService } from "./service.js";
 import { DEFAULT_SETTINGS } from "./reply-generator.js";
 import { APP_VERSION, PROTOCOL_VERSION, COST_TRACKING_VERSION, MAX_MESSAGE_BYTES } from "../extension/protocol.js";
 import { Credentials } from "./credentials.js";
+import { ReviewChannel } from "./review-channel.js";
 import { LibreTranslator } from "./libre-translator.js";
 import { TRANSLATION_VERSION } from "../extension/translation-protocol.js";
 import { isActive } from "../extension/model.js";
@@ -17,7 +18,9 @@ const fail = (message, status = 400) => { throw Object.assign(new Error(message)
 
 export function dispatch(service, command, payload, credentials = null, translator = null) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail("请求参数格式无效。");
+  if (command === "review_pair" || command === "review_submit") return service.reviewChannel.request(command, payload);
   if (command === "health") return { protocolVersion: PROTOCOL_VERSION, componentVersion: APP_VERSION,
+    ...(service.reviewChannel ? { reviewSyncVersion: 1 } : {}),
     translationVersion: translator ? TRANSLATION_VERSION : 0,
     manualVersion: 2, hasModelKey: Boolean(service.settings.apiKey), canSaveKey: Boolean(credentials),
     costTrackingVersion: service.costs ? COST_TRACKING_VERSION : 0, costSessionId: service.costs?.sessionId || null,
@@ -66,14 +69,13 @@ export function dispatch(service, command, payload, credentials = null, translat
 }
 
 // Each stdout write is one complete frame. No logs or credentials enter stdout.
-export function startHost(service, { input = process.stdin, output = process.stdout, credentials = null, translator = null, updateRoot, updateOptions = {} } = {}) {
+export function openNativePort({ input = process.stdin, output = process.stdout, handle, onClose }) {
   let buffer = Buffer.alloc(0), closed = false;
-  const timer = setInterval(() => service.cleanup(), 60000);
   const close = () => {
     if (closed) return;
-    closed = true; clearInterval(timer); buffer = Buffer.alloc(0); service.costs?.close(); service.close();
+    closed = true; buffer = Buffer.alloc(0);
     input.removeListener("data", receive);
-    void service.updates?.close();
+    onClose();
   };
   const send = message => {
     if (closed) return;
@@ -83,6 +85,31 @@ export function startHost(service, { input = process.stdin, output = process.std
     const header = Buffer.alloc(4); header.writeUInt32LE(body.length);
     output.write(Buffer.concat([header, body]));
   };
+  function receive(chunk) {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 4) {
+      const length = buffer.readUInt32LE(0);
+      if (!length || length > MAX_MESSAGE_BYTES) { close(); input.destroy(); return; }
+      if (buffer.length < length + 4) return;
+      let message;
+      try { message = JSON.parse(buffer.subarray(4, length + 4).toString("utf8")); }
+      catch { close(); input.destroy(); return; }
+      buffer = buffer.subarray(length + 4);
+      void handle(message);
+    }
+  }
+  input.on("data", receive);
+  input.once("end", close); input.once("error", close); output.once("error", close);
+  return { send, close };
+}
+
+export function startHost(service, { input = process.stdin, output = process.stdout, credentials = null, translator = null, updateRoot, updateOptions = {} } = {}) {
+  let closed = false;
+  const timer = setInterval(() => service.cleanup(), 60000);
+  const { send, close } = openNativePort({ input, output, handle: message => handle(message), onClose() {
+    closed = true; clearInterval(timer); service.costs?.close(); service.close();
+    void service.updates?.close();
+  } });
   service.costs = new CostTracker({ settings: service.settings, send });
   if (updateRoot) service.updates = new UpdateService({ root: updateRoot, send, prepare: () => {
     for (const run of service.runs.values()) { service.cancelCalls(run); run.status = "paused"; }
@@ -118,27 +145,13 @@ export function startHost(service, { input = process.stdin, output = process.std
         message: status === 500 ? "本机处理失败。" : error.message } });
     } finally { preparingManual.delete(message); }
   };
-  function receive(chunk) {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length >= 4) {
-      const length = buffer.readUInt32LE(0);
-      if (!length || length > MAX_MESSAGE_BYTES) { close(); input.destroy(); return; }
-      if (buffer.length < length + 4) return;
-      let message;
-      try { message = JSON.parse(buffer.subarray(4, length + 4).toString("utf8")); }
-      catch { close(); input.destroy(); return; }
-      buffer = buffer.subarray(length + 4);
-      void handle(message);
-    }
-  }
-  input.on("data", receive);
-  input.once("end", close); input.once("error", close); output.once("error", close);
   return close;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const service = new ReplyService({ settings: { ...DEFAULT_SETTINGS } });
   const directory = fileURLToPath(new URL("..", import.meta.url));
+  service.reviewChannel = new ReviewChannel(directory);
   const credentials = new Credentials(directory);
   const translator = new LibreTranslator(directory);
   const close = startHost(service, { credentials, translator, ...(process.env.AUTOREPLY_UPDATE_HEALTH === "1" ? {} : { updateRoot: fileURLToPath(new URL("..", import.meta.url)) }) });

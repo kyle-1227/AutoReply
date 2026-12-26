@@ -4,15 +4,25 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
-    <title>AutoReply · 商品评价回复</title>
+    <title>AutoReply · 店铺运营</title>
     <link rel="icon" href="icons/icon-32.png">
     <link rel="stylesheet" href="panel.css">
+    <link rel="stylesheet" href="features/reviews/archive/panel.css">
+    <link rel="stylesheet" href="features/listings/workbench/panel.css">
+    <link rel="stylesheet" href="features/listings/workbench/live.css">
+    <link rel="stylesheet" href="shared/ui/disclosure.css">
     <script type="module" src="panel.js"></script>
   </head>
   <body class="workbench">
     <header class="app-header">
       <div class="brand-row">
         <h1 class="brand"><img width="26" height="26" src="icons/icon-32.png" alt="">AutoReply</h1>
+        <select id="business" aria-label="切换业务" data-initializing inert>
+          <option value="reviews">商品评分</option>
+          <option value="listings">商品管理</option>
+          <option value="orders">订单关联</option>
+          <option value="guide" hidden disabled>选择功能</option>
+        </select>
         <button id="settings-button" type="button" class="button icon-button" data-icon="settings" aria-label="设置" title="设置" popovertarget="settings-menu"></button>
         <div id="settings-menu" class="menu" popover>
           <button id="open-account" type="button" class="button" data-icon="account" aria-haspopup="dialog" disabled>模型账户</button>
@@ -27,14 +37,32 @@
       <nav class="tabs" role="tablist" aria-label="插件页面" inert data-initializing>
         <button id="tab-tasks" role="tab" aria-selected="true" aria-controls="view-tasks view-add" data-tab="tasks">任务</button>
         <button id="tab-manual" role="tab" aria-selected="false" aria-controls="view-manual" data-tab="manual" tabindex="-1">待人工 <span id="manual-tab-count" class="tab-count" hidden>0</span></button>
-        <button id="tab-products" role="tab" aria-selected="false" aria-controls="view-products view-categories" data-tab="products" tabindex="-1">商品资料</button>
+        <button id="tab-listings" role="tab" aria-selected="false" aria-controls="view-listings" data-tab="listings" tabindex="-1" hidden>工作台</button>
+        <button id="tab-inventory" role="tab" aria-selected="false" aria-controls="view-inventory" data-tab="inventory" tabindex="-1" hidden>店铺商品</button>
+        <button hidden id="tab-products" role="tab" aria-selected="false" aria-controls="view-products view-categories" data-tab="products" tabindex="-1">商品资料</button>
+        <button id="tab-publish" role="tab" aria-selected="false" aria-controls="view-publish" data-tab="publish" tabindex="-1" hidden>新品发布</button>
+        <button id="tab-jobs" role="tab" aria-selected="false" aria-controls="view-jobs" data-tab="jobs" tabindex="-1" hidden>任务</button>
+        <button id="tab-archive" role="tab" aria-selected="false" aria-controls="view-archive" data-tab="archive" tabindex="-1">评价库 <span id="op-count" class="tab-count" hidden></span></button>
       </nav>
       <section id="source-card" class="source-card" aria-label="任务来源页" inert data-initializing hidden>
         <span id="source-label" class="visually-hidden">准备使用的页面</span>
         <button id="source-button" class="button" popovertarget="source-details" data-icon="store" aria-labelledby="source-label source-title">
           <span id="source-title"></span><span data-icon="down"></span>
         </button>
-        <div id="source-details" class="menu" popover><strong id="source-page"></strong><p id="source-url" class="source-url"></p></div>
+        <div id="source-details" class="menu" popover>
+          <strong id="source-page"></strong><p id="source-url" class="source-url"></p>
+          <form id="shop-alias-form" hidden>
+            <label for="shop-alias">店铺别名</label>
+            <input id="shop-alias" maxlength="40" placeholder="输入便于识别的名称" autocomplete="off">
+            <small>仅保存在当前浏览器。清空后恢复显示店铺 ID。</small>
+            <div class="shop-alias-actions">
+              <button type="submit" class="button primary">保存别名</button>
+              <button type="button" id="clear-shop-alias" class="button secondary">清除</button>
+            </div>
+            <p id="shop-alias-status" role="status"></p>
+          </form>
+        </div>
+        <button id="op-fix" type="button" class="button text-button" hidden>固定</button>
         <span id="run-status" class="run-status" role="status">未开始</span>
         <button id="pause-inline" type="button" class="button text-button" data-icon="pause" hidden>暂停</button>
       </section>
@@ -55,7 +83,9 @@
         来源页已离开，等待返回
         <button id="return-inline" type="button" class="button text-button">返回评价页</button>
       </div>
+      <section id="view-archive" class="ops" role="tabpanel" aria-labelledby="tab-archive" hidden></section>
       <section id="view-tasks" role="tabpanel" aria-labelledby="tab-tasks">
+        <div id="op-entry" class="ops" hidden></div>
         <section class="task-overview" aria-label="任务进度">
           <div class="processed-stat">
             <span id="read-summary" role="status"></span>
@@ -141,7 +171,7 @@
 
       <section id="view-manual" role="tabpanel" aria-labelledby="tab-manual" hidden>
         <div id="manual-inbox">
-          <div class="section-heading"><h2>待人工评价</h2><span id="manual-page-count" class="badge">0 条</span></div>
+          <div class="section-heading"><h2>待人工评价</h2><button type="button" class="button text-button" id="op-manual" hidden>高级查询</button><span id="manual-page-count" class="badge">0 条</span></div>
           <div id="manual-empty" class="empty-state small"><h3>暂无待人工评价</h3></div>
           <div id="manual-list" class="review-list"></div>
         </div>
@@ -162,6 +192,7 @@
             <div id="manual-product-view" hidden>
               <div id="case-matched" hidden>
                 <p id="manual-facts" class="case-copy"></p>
+                <button id="case-edit" class="button text-button">完整编辑</button>
                 <button id="case-export" class="button text-button" data-icon="download">导出本款 TXT</button>
                 <label class="checkbox-label"><input type="checkbox" id="case-merge">补充本店商品公共资料</label>
                 <div id="case-merge-fields" hidden>
@@ -215,7 +246,23 @@
         </article>
       </section>
 
+      <section id="view-guide" aria-label="使用指引" hidden>
+        <div class="wb-landing">
+          <h2>打开店铺页面后自动跟随</h2>
+          <p>支持 MY 和 SG 卖家后台的「商品评分」「管理商品」和订单关联查询。也可在顶部手动选择功能。</p>
+          <p>店铺身份核实后可使用本店资料。商品工作台可用样例数据单独体验。</p>
+          <div class="wb-row">
+            <button type="button" class="button primary" data-go="listings">进入商品管理</button>
+            <button type="button" class="button secondary" data-go="tasks">商品评分</button>
+          </div>
+        </div>
+      </section>
+      <section id="view-listings" role="tabpanel" aria-labelledby="tab-listings" hidden></section>
+      <section id="view-inventory" role="tabpanel" aria-labelledby="tab-inventory" hidden></section>
+      <section id="view-publish" role="tabpanel" aria-labelledby="tab-publish" hidden></section>
+      <section id="view-jobs" role="tabpanel" aria-labelledby="tab-jobs" hidden></section>
       <section id="view-products" role="tabpanel" aria-labelledby="tab-products" hidden>
+        <button id="catalog-origin" class="button text-button" data-icon="back" hidden>返回原评价</button>
         <p id="products-status" class="muted" role="status">正在识别当前店铺…</p>
         <p id="product-error" class="inline-error" role="alert" hidden></p>
         <div id="catalog-list">
@@ -227,6 +274,7 @@
             <input id="product-search" type="search" aria-label="搜索商品名称、别名或商品 ID" placeholder="搜索商品名称、别名或商品 ID">
           </label>
           <div class="catalog-toolbar">
+            <button id="match-product-links" type="button" class="button secondary" disabled>一键匹配商品 ID</button>
             <button id="open-categories" type="button" class="button" data-icon="list" aria-controls="view-categories" disabled>店铺类目 <span id="shop-category-summary">0</span></button>
             <button id="refresh-products" type="button" class="button" title="重新读取本店资料。其他电脑的更新需先完成 BitBrowser 环境同步。" disabled>刷新</button>
             <button id="catalog-more" type="button" class="button" popovertarget="product-transfer">更多<span data-icon="down"></span></button>
@@ -312,6 +360,17 @@
 
     <dialog id="media-dialog" aria-labelledby="media-dialog-title"><div class="card-heading"><h2 id="media-dialog-title">评价素材</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="media-dialog"></button></div><div id="dialog-media" class="media-grid"></div><button id="reselect-button" type="button" class="button secondary">重新选择附件</button></dialog>
     <input id="reselect-input" type="file" accept="image/*,video/*" multiple hidden>
+    <dialog id="match-links-dialog" aria-labelledby="match-links-title">
+      <div class="card-heading"><h2 id="match-links-title">匹配商品链接</h2>
+        <button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="match-links-dialog"></button></div>
+      <p>按本店资料名称和别名匹配未绑定链接。请核对推荐结果后保存。</p>
+      <p id="match-links-status" role="status" class="muted"></p>
+      <div id="match-links-list" class="product-link-list"></div>
+      <div class="form-actions">
+        <button id="save-matched-links" type="button" class="button primary" disabled>保存所选关联</button>
+        <button type="button" class="button secondary" data-close="match-links-dialog">关闭</button>
+      </div>
+    </dialog>
     <dialog id="product-link-dialog" aria-labelledby="product-link-title">
       <div class="card-heading"><h2 id="product-link-title">选择同款商品链接</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-close="product-link-dialog"></button></div>
       <p id="product-link-status" class="muted product-link-status" role="status"></p>
@@ -359,6 +418,7 @@
         </div>
       </form>
     </dialog>
+    <dialog id="op-dialog" class="ops" aria-label="评价管理"></dialog>
     <dialog id="account-dialog" aria-labelledby="account-title">
       <form id="account-form" novalidate>
         <div class="card-heading"><h2 id="account-title">模型账户</h2><button type="button" class="button icon-button" aria-label="关闭" data-icon="close" data-cancel="cancel-account"></button></div>

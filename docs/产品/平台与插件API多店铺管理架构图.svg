@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1150" viewBox="0 0 1440 1150" role="img" aria-labelledby="title desc">
+  <title id="title">平台＋插件／API 多店铺管理架构</title>
+  <desc id="desc">自研平台统一管理多店铺数据与任务。无官方 API 的店铺通过本机组件和浏览器插件接入，有授权的店铺通过官方 API 接入。两种方式均支持数据上报和授权任务回传。</desc>
+  <defs>
+    <linearGradient id="bg" x2="0" y2="1"><stop stop-color="#f5f8fc"/><stop offset="1" stop-color="#edf3f8"/></linearGradient>
+    <linearGradient id="hero" x2="1" y2="1"><stop stop-color="#172c49"/><stop offset="1" stop-color="#24466a"/></linearGradient>
+    <filter id="shadow" x="-10%" y="-15%" width="120%" height="140%"><feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#203e60" flood-opacity=".09"/></filter>
+    <marker id="up" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#187e87"/></marker>
+    <marker id="down" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#5266ad"/></marker>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",Arial,sans-serif}
+      .title{font-size:36px;font-weight:700;fill:#172c49}
+      .sub{font-size:17px;fill:#50647c}
+      .layer{font-size:16px;font-weight:700;fill:#526780;letter-spacing:1px}
+      .head{font-size:24px;font-weight:700;fill:#183653}
+      .body{font-size:17px;fill:#3f536b}
+      .small{font-size:15px;fill:#516780}
+      .white{fill:#fff}
+      .muted{fill:#c8d8ec}
+      .card{fill:#fff;stroke:#d4dfeb;stroke-width:1.3}
+      .flowup{fill:none;stroke:#187e87;stroke-width:2.5;marker-end:url(#up)}
+      .flowdown{fill:none;stroke:#5266ad;stroke-width:2.5;marker-end:url(#down)}
+    </style>
+  </defs>
+  <rect width="1440" height="1150" fill="url(#bg)"/>
+  <text x="64" y="62" class="title">平台＋插件／API 多店铺管理架构</text>
+  <text x="65" y="94" class="sub">统一管理企业业务数据，按店铺接入能力执行运营任务</text>
+  <rect x="1164" y="40" width="212" height="36" rx="18" fill="#e0e9f4"/>
+  <text x="1270" y="64" text-anchor="middle" class="small">目标架构 · 规划示意</text>
+
+  <text x="64" y="137" class="layer">01　企业管理层</text>
+  <rect x="64" y="150" width="1312" height="255" rx="20" fill="url(#hero)" filter="url(#shadow)"/>
+  <text x="92" y="190" class="head white">自研 AI 运营平台</text>
+  <text x="1348" y="188" text-anchor="end" class="small muted">企业管理者 · 运营主管 · 授权运营人员</text>
+  <g fill="#ffffff" fill-opacity=".10" stroke="#ffffff" stroke-opacity=".20">
+    <rect x="90" y="210" width="243" height="91" rx="11"/>
+    <rect x="346" y="210" width="243" height="91" rx="11"/>
+    <rect x="602" y="210" width="243" height="91" rx="11"/>
+    <rect x="858" y="210" width="243" height="91" rx="11"/>
+    <rect x="1114" y="210" width="236" height="91" rx="11"/>
+  </g>
+  <g text-anchor="middle">
+    <g font-size="20" font-weight="700" fill="#fff">
+      <text x="211" y="241">多店铺管理</text><text x="467" y="241">商品资料中心</text>
+      <text x="723" y="241">业务数据中心</text><text x="979" y="241">AI 分析与建议</text>
+      <text x="1232" y="241">运营任务中心</text>
+    </g>
+    <g font-size="15" fill="#d4e1f1">
+      <text x="211" y="272">授权 · 连接 · 店铺权限</text><text x="467" y="272">档案 · 规格 · 店铺关联</text>
+      <text x="723" y="272">评价 · 订单 · 库存 · 售后</text><text x="979" y="272">跨店分析 · 问题归纳</text>
+      <text x="1232" y="272">分配 · 审核 · 执行结果</text>
+    </g>
+  </g>
+  <rect x="90" y="316" width="1260" height="65" rx="10" fill="#10243b" fill-opacity=".55"/>
+  <text x="110" y="343" font-size="19" font-weight="700" fill="#fff">统一数据与接入服务</text>
+  <text x="337" y="343" font-size="16" fill="#d4e1f1">店铺配对　·　来源与时间　·　去重及版本　·　同步回执　·　权限与操作记录</text>
+  <text x="110" y="366" font-size="14" fill="#bdcfe5">企业之间及店铺之间按权限隔离，保留数据覆盖范围与任务执行记录</text>
+
+  <text x="64" y="443" class="layer">02　店铺接入层</text>
+  <rect x="64" y="500" width="635" height="290" rx="18" fill="#e5f4f3" stroke="#a3d4d2" stroke-width="1.5"/>
+  <rect x="741" y="500" width="635" height="290" rx="18" fill="#e9edfb" stroke="#b7c5ed" stroke-width="1.5"/>
+  <path d="M320 500V410" class="flowup"/><path d="M447 410V494" class="flowdown"/>
+  <text x="310" y="468" text-anchor="end" font-size="14" fill="#187e87">数据上报</text>
+  <text x="458" y="468" font-size="14" fill="#5266ad">任务下发</text>
+  <path d="M994 500V410" class="flowup"/><path d="M1121 410V494" class="flowdown"/>
+  <text x="984" y="468" text-anchor="end" font-size="14" fill="#187e87">数据上报</text>
+  <text x="1132" y="468" font-size="14" fill="#5266ad">任务下发</text>
+  <text x="90" y="539" class="head" fill="#12676e">模式 A　平台＋插件</text>
+  <text x="767" y="539" class="head" fill="#3e5195">模式 B　平台＋官方 API</text>
+  <rect x="90" y="557" width="583" height="55" rx="10" class="card"/>
+  <text x="108" y="581" font-size="18" font-weight="700" fill="#12676e">Windows 本机组件</text>
+  <text x="108" y="601" class="small">Native Messaging · 连接管理 · 离线补传</text>
+  <path d="M350 612V631" stroke="#718c9e" stroke-width="2"/>
+  <rect x="90" y="632" width="583" height="67" rx="10" class="card"/>
+  <text x="108" y="659" font-size="18" font-weight="700" fill="#12676e">AutoReply 浏览器插件</text>
+  <text x="108" y="683" class="small">识别店铺页面 · 辅助操作 · 整理数据 · 回传结果</text>
+  <text x="90" y="734" class="body">适用于暂时无法取得官方 API 授权的店铺</text>
+  <text x="90" y="761" class="small">执行依赖已登录且获授权的店铺页面</text>
+  <rect x="767" y="557" width="583" height="67" rx="10" class="card"/>
+  <text x="785" y="584" font-size="18" font-weight="700" fill="#3e5195">官方 API 接入服务</text>
+  <text x="785" y="608" class="small">授权绑定 · 令牌管理 · 接口调用 · 结果核实</text>
+  <text x="767" y="664" class="body">按官方接口及授权范围同步和操作</text>
+  <text x="767" y="698" class="small">需要页面辅助时，可同时使用 AutoReply 插件</text>
+  <text x="767" y="734" class="body">适用于已完成官方授权绑定的店铺</text>
+  <text x="767" y="761" class="small">同一店铺使用两种接入方式时统一去重与核对</text>
+
+  <text x="64" y="833" class="layer">03　店铺与站点</text>
+  <path d="M382 790V827H222V864M382 827H542V864" fill="none" stroke="#87aaa9" stroke-width="2"/>
+  <path d="M1058 790V827H898V864M1058 827H1218V864" fill="none" stroke="#98a9d5" stroke-width="2"/>
+  <g filter="url(#shadow)">
+    <rect x="64" y="865" width="315" height="117" rx="14" class="card"/>
+    <rect x="395" y="865" width="304" height="117" rx="14" class="card"/>
+    <rect x="741" y="865" width="315" height="117" rx="14" class="card"/>
+    <rect x="1072" y="865" width="304" height="117" rx="14" class="card"/>
+  </g>
+  <g text-anchor="middle">
+    <g font-size="22" font-weight="700" fill="#183653">
+      <text x="222" y="903">MY-01</text><text x="547" y="903">MY-02</text>
+      <text x="898" y="903">SG-01</text><text x="1224" y="903">其他店铺</text>
+    </g>
+    <g class="small">
+      <text x="222" y="932">马来西亚 · 插件接入</text><text x="547" y="932">马来西亚 · 插件接入</text>
+      <text x="898" y="932">新加坡 · API 接入</text><text x="1224" y="932">按授权选择接入方式</text>
+    </g>
+    <g font-size="14" fill="#708198">
+      <text x="222" y="957">商品 · 评价 · 订单等</text><text x="547" y="957">商品 · 评价 · 订单等</text>
+      <text x="898" y="957">按接口覆盖范围获取</text><text x="1224" y="957">可结合插件与 API</text>
+    </g>
+  </g>
+  <rect x="64" y="1011" width="1312" height="105" rx="14" fill="#fff" stroke="#d4dfeb"/>
+  <text x="88" y="1042" font-size="18" font-weight="700" fill="#183653">数据与任务闭环</text>
+  <path d="M282 1036H327" class="flowup"/>
+  <text x="340" y="1042" class="body">数据上报：业务数据、状态、执行结果</text>
+  <path d="M802 1036H847" class="flowdown"/>
+  <text x="860" y="1042" class="body">任务下发：目标店铺、对象、授权操作</text>
+  <text x="88" y="1080" class="small">示例店铺及接入方式仅用于说明架构。平台负责跨店铺分析与任务管理，插件负责页面操作，官方接口按授权执行。</text>
+  <text x="88" y="1101" font-size="13" fill="#708198">涉及发布、改价、库存或售后等变更时，按具体权限与任务要求确认并核实结果。</text>
+</svg>

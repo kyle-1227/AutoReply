@@ -37,7 +37,7 @@ sealed class ReleaseClient : IDisposable {
   const string Prefix = "https://github.com/kyle-1227/AutoReply/releases/";
   const int IndexLimit = 1024 * 1024;
   const long PackageLimit = 300L * 1024 * 1024;
-  static readonly Regex VersionPattern = new Regex(@"\A(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*)){2}(?:\.[1-9][0-9]*)?\z");
+  static readonly Regex VersionPattern = new Regex(@"\A(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*)){2,3}\z");
   static readonly Regex ShaPattern = new Regex(@"\A[0-9a-fA-F]{64}\z");
   static readonly string[] AssetHosts = {
     "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com",
@@ -209,7 +209,7 @@ sealed class InstalledApp {
       Version file;
       // Early installers shipped the launcher without an application version resource.
       if (File.Exists(hostPath) && Version.TryParse(FileVersionInfo.GetVersionInfo(hostPath).ProductVersion, out file) && file.Build >= 0)
-        host = file.Revision > 0 ? file : new Version(file.Major, file.Minor, file.Build);
+        host = file.Revision == 0 && registered.Revision < 0 ? new Version(file.Major, file.Minor, file.Build) : file;
       Version latest = new[] { registered, package, extension, host }.Where(version => version != null).Max();
       return new InstalledApp(root, latest, registered == latest && package == latest && extension == latest && host == latest);
     }

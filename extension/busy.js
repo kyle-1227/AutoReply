@@ -1,4 +1,4 @@
-import { $, sendMessage } from "./ui.js";
+import { $, sendMessage } from "./shared/ui/ui.js";
 let taskId;
 
 async function initialize() {

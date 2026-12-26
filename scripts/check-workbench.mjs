@@ -1,3 +1,4 @@
+import { listingsChecks } from "./listings-checks.mjs";
 // From the repo root run node scripts/check-workbench.mjs [--compare] with local Chrome and Playwright Core.
 // --compare reads the v0.10.4 UI directly from the local Git tag. The browser uses a fresh profile.
 // NODE_PATH can point at an existing Playwright install. No page or image requests leave the fixture.
@@ -62,7 +63,7 @@ function snapshot() {
 const errors = [];
 async function fixture(old = false) {
   const page = await browser.newPage({ viewport: { width: 320, height: 760 }, reducedMotion: "reduce" });
-  const data = snapshot(), messages = [];
+  const data = snapshot(), messages = [], catalog = structuredClone(products);
   const send = async () => {
     data.state.revision++;
     await page.evaluate(s => window.events.forEach(fn => fn({ type: "STATE_CHANGED", snapshot: s })), data);
@@ -94,8 +95,14 @@ async function fixture(old = false) {
       { productId: products[0].productIds[0], title: "便携式榨汁杯 · 奶油白" },
       { productId: "17296655677010800", title: "Mini Blender · 薄荷绿" },
     ] };
+    if (m.type === "PRODUCTS" && m.action === "SAVE") {
+      const existing = catalog.find(p => p.id === payload.id);
+      assert(existing && !data.catalogLocked && existing.version === payload.version);
+      existing.version++;
+      existing.details = payload.details;
+    }
     if (m.type === "PRODUCTS") return {
-      ok: true, products: data.state.reviewSource?.shopId === "102" ? [] : products,
+      ok: true, products: data.state.reviewSource?.shopId === "102" ? [] : catalog,
       categoryIds: ["kitchen", "food", "home"], revision: 1, shop: shopKey(data.state.reviewSource || shop), locked: data.catalogLocked,
     };
     if (m.type === "UPDATE_CHECK") return { ok: true, update: { version: APP_VERSION, componentVersion: APP_VERSION, message: "当前已是最新正式版本。" } };
@@ -140,7 +147,11 @@ async function fixture(old = false) {
       }),
     };
   });
-  const click = id => page.locator("#" + id).click();
+  const click = async id => {
+    if (id.startsWith("tab-") && await page.locator("#business").count() && !await page.locator("#" + id).isVisible())
+      await page.selectOption("#business", id === "tab-products" ? "listings" : "reviews");
+    await page.locator("#" + id).click();
+  };
   const shot = async name => {
     await page.mouse.move(0, 0);
     await page.evaluate(() => document.fonts.ready);
@@ -493,24 +504,79 @@ async function edgeCases() {
   await page.addScriptTag({ url: "http://localhost:8765/floating.js" });
   await page.evaluate(() => window.events.forEach(fn => fn({ type: "FLOATING_SHOW", taskId: "other",
     summary: { revision: 10, status: "running", total: 312, completed: 45, manual: 7 } }, { id: chrome.runtime.id }, () => {})));
-  const badge = page.locator("#autoreply-floating-badge button");
+  const badge = page.locator("#autoreply-floating-badge .badge");
+  const restore = badge.locator(".restore");
+  const toggle = badge.locator(".toggle");
+  const checkDock = async () => {
+    const rect = await badge.boundingBox();
+    assert(Math.abs(rect.x + rect.width - page.viewportSize().width) < 1);
+    assert((await toggle.boundingBox()).x < (await restore.boundingBox()).x);
+    assert(rect.y >= 8 && rect.y + rect.height <= page.viewportSize().height - 7);
+    return rect;
+  };
+  const animateToggle = async () => {
+    const midway = await badge.evaluate(element => {
+      element.querySelector(".toggle").click();
+      const [motion] = element.querySelector(".details").getAnimations();
+      motion.pause();
+      motion.currentTime = motion.effect.getTiming().duration / 2;
+      const { right, width } = element.getBoundingClientRect();
+      motion.play();
+      return { right, width };
+    });
+    assert(Math.abs(midway.right - page.viewportSize().width) < 1);
+    await badge.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(a => a.finished)));
+    return midway.width;
+  };
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await badge.screenshot({ path: out + "/floating.png" });
-  const box = await badge.boundingBox();
-  await page.mouse.move(box.x + 10, box.y + 10);
+  const box = await checkDock();
+  const shrinking = await animateToggle();
+  const compact = await checkDock();
+  assert(compact.width < shrinking && shrinking < box.width && compact.height < box.height);
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await page.evaluate(() => window.events.forEach(fn => fn({ type: "FLOATING_UPDATE", taskId: "other",
+    summary: { revision: 11, status: "running", total: 312, completed: 46, manual: 8 } }, { id: chrome.runtime.id }, () => {})));
+  assert(await badge.locator(".completion").isHidden());
+  assert.match(await restore.getAttribute("title"), /46\/312.*待人工 8/);
+  await page.mouse.move(0, 0);
+  await badge.screenshot({ path: out + "/floating-compact.png" });
+  await page.mouse.move(compact.x + 40, compact.y + 10);
   await page.mouse.down();
-  await page.mouse.move(32, 400);
+  await page.mouse.move(32, 759);
   await page.mouse.up();
-  assert((await badge.boundingBox()).x < box.x && !messages.some(m => m.type === "FLOATING_RESTORE"));
-  await badge.click();
+  assert((await checkDock()).y > compact.y && !messages.some(m => m.type === "FLOATING_RESTORE"));
+  const growing = await animateToggle();
+  assert(compact.width < growing && growing < (await checkDock()).width);
+  await page.setViewportSize({ width: 270, height: 500 });
+  await page.waitForFunction(() => document.querySelector("#autoreply-floating-badge").getBoundingClientRect().bottom <= innerHeight);
+  await checkDock();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await toggle.click();
+  assert.equal(await badge.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+  await toggle.press("Enter");
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  assert(await badge.locator(".completion").isVisible());
+  assert.match(await badge.locator(".completion").innerText(), /46\/312/);
+  assert((await badge.boundingBox()).x >= 8);
+  await toggle.click();
+  assert(!messages.some(m => m.type === "FLOATING_RESTORE"));
+  await restore.click();
   assert.equal(messages.at(-1).type, "FLOATING_RESTORE");
+  await toggle.click();
+  await restore.click();
+  assert.equal(messages.filter(m => m.type === "FLOATING_RESTORE").length, 2);
   await page.close();
 }
 
 try {
   if (process.argv.includes("--compare")) await preview(true);
-  await preview(false);
-  await navigation();
-  await edgeCases();
+  if (!process.argv.includes("--listings")) {
+    await preview(false);
+    await navigation();
+    await edgeCases();
+  }
+  await listingsChecks(fixture);
   assert.deepEqual(errors, []);
-  console.log('PASS workbench', layouts, 'layouts');
+  if (layouts) console.log('PASS workbench', layouts, 'layouts');
 } finally { await browser.close(); }

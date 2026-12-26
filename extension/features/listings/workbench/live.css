@@ -1,0 +1,68 @@
+[data-business="listings"] .tabs { padding-inline: 8px; }
+[data-business="listings"] #component-notice { display: none; }
+[data-business="listings"] .tabs button { flex: 1 1 auto; white-space: nowrap; font-size: clamp(12px, 3.6vw, 14px); }
+.live { font-variant-numeric: tabular-nums; padding-bottom: 8px; }
+.live h3 { font-size: 14px; line-height: 1.5; }
+.live .wb-thumb { object-fit: cover; }
+.live .wb-btn:disabled { cursor: default; opacity: .68; }
+.live .wb-btn.primary:disabled { background: var(--line); color: var(--muted); }
+.live .wb-btn:focus-visible, .live input:focus-visible, .live textarea:focus-visible { outline: 2px solid var(--pine); outline-offset: 1px; }
+.live .wb-block { padding: 10px; gap: 8px; }
+.live .wb-block > p { white-space: pre-wrap; }
+.live .wb-between { flex-wrap: wrap; }
+.live .wb-copy { word-break: break-all; }
+.live .ls-field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.live .ls-field > :is(input,textarea,select) { color: var(--ink); width: 100%; margin-top: 0; }
+.live .ls-grid { display: grid; gap: 8px; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; }
+.live .ls-grid > .wb-btn { min-height: 34px; }
+.wb .ls-batch { display: grid; gap: 6px; position: sticky; z-index: 1; top: 0; padding-block: 8px; background: var(--paper); border-bottom: 2px solid var(--pine); }
+.live .ls-batch > .wb-row { gap: 3px; }
+.live .ls-batch .wb-btn { flex: auto; background: var(--mint); }
+.live .ls-row { display: grid; gap: 6px; padding-block: 8px; border-top: var(--stroke); }
+.live .ls-compact { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; align-items: center; }
+.live .ls-detail { color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+.live .ls-diff { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 8px; align-items: start; padding-block: 6px; }
+.live .ls-diff span { white-space: pre-wrap; }
+.live .ls-diff > :last-child { font-weight: 600; color: var(--pine); }
+.live .ls-total { font-size: 18px; color: var(--pine); }
+.live .ls-asset { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; }
+.live .ls-asset img { width: 48px; height: 48px; border-radius: 4px; object-fit: contain; background: var(--surface); }
+.live .ls-asset .wb-btn { min-height: 26px; padding: 3px; }
+.live input[type=file] { padding: 5px; font-size: 11px; }
+.live progress { width: 100%; height: 7px; }
+.live summary { cursor: pointer; }
+.live .wb-sku { overflow-wrap: anywhere; }
+.live .wb-ledger:empty { display: none; }
+.live .wb-tools .wb-btn { flex: auto; }
+.live .ls-confirm { position: sticky; bottom: -1px; background: var(--paper); border-top: var(--stroke); padding: 8px 0; display: grid; gap: 6px; }
+.live .ls-confirm .wb-btn { min-height: 36px; }
+.live .ls-binding-confirm {
+  bottom: 0;
+  z-index: 2;
+  padding: 10px 0 max(10px, env(safe-area-inset-bottom));
+  box-shadow: 0 -5px 12px #173d2610;
+}
+.live .ls-binding-confirm .wb-btn { width: 100%; }
+.live .ls-binding-confirm .wb-btn:not(.primary) { min-height: 30px; }
+[data-business="listings"] #main-content { overflow-anchor: none; }
+@media (prefers-reduced-motion: reduce) {
+  .live *, .live *::before, .live *::after { scroll-behavior: auto !important; }
+}
+.live .ls-reference { display: flex; gap: 6px; flex-wrap: wrap; }
+.live .ls-reference img { width: 48px; height: 48px; object-fit: contain; border-radius: 5px; }
+.live .ls-hidden, .live .ls-progress { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.live .ls-hidden[open], .live .ls-progress[open] { max-height: 25vh; overflow-y: auto; }
+.live .ls-hidden summary, .live .ls-progress summary { padding-block: 5px; color: var(--pine); }
+.live .ls-confirm { z-index: 2; bottom: 0; padding-bottom: max(9px,env(safe-area-inset-bottom)); }
+.live [data-stock-summary] { color: var(--pine); }
+.live .ls-unselected { background: transparent; }
+.live .ls-unselected .ls-field, .live .ls-unselected > small, .live .ls-unselected > button { display: none; }
+.live .ls-batch .wb-tools { padding: 0; }
+.live .ls-batch { max-height: 45vh; overflow: auto; }
+.live .wb-sku .wb-tools { background: transparent; padding-inline: 0; }
+.live .wb-block .wb-warning { white-space: normal; }
+@media (max-width: 330px) {
+  [data-business="listings"] .tabs { padding-inline: 2px; }
+  .live .wb-block { padding: 8px; }
+  .live .wb-btn { padding-inline: 4px; }
+}

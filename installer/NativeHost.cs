@@ -87,8 +87,9 @@ class NativeHost {
   }
   static void Main(string[] args) {
     if (args.Length == 1 && args[0] == "--component-version") {
-      var version = typeof(NativeHost).Assembly.GetName().Version;
-      using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))) output.Write(version.ToString(version.Revision > 0 ? 4 : 3));
+      // The informational version preserves the exact release spelling, including a final .0.
+      var version = FileVersionInfo.GetVersionInfo(typeof(NativeHost).Assembly.Location).ProductVersion;
+      using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))) output.Write(version);
       return;
     }
     if (args.Length == 1 && args[0] == "--in-use") {

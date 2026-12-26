@@ -7,5 +7,20 @@ releases/
 /extension.pem
 /extension.crx
 /data/商品资料/
-tests/
+/tests/*
+!/tests/agent.test.mjs
+!/tests/operations.test.mjs
+!/tests/listings.test.mjs
+!/tests/listing-automation.test.mjs
+/config/review-sync.json
+/platform/*.json
+/platform/*.sqlite*
+/platform/*.db*
 测试资料/
+
+# Local milestones, store observations and generated diagram exports
+/docs/待办/
+/docs/架构/第*阶段*验收*.md
+/docs/产品/商品管理一键操作与MY-01验收.md
+/docs/产品/平台与插件API多店铺管理架构图.png
+/docs/产品/平台与插件API多店铺管理架构图.jpg

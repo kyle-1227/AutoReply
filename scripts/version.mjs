@@ -12,10 +12,9 @@ export async function syncVersion(root, requested, check = false) {
   const version = requested || metadata.version;
   try {
     const parts = parseVersion(version);
-    if (parts.every(part => part === 0) || parts.includes(65535) ||
-        (version.split(".").length === 4 && parts[3] === 0)) throw new Error("Invalid build number.");
+    if (parts.every(part => part === 0) || parts.includes(65535)) throw new Error("Invalid build number.");
   } catch {
-    throw new Error("Use a stable major.minor.patch version with an optional positive revision (components 0–65534).");
+    throw new Error("Use a stable major.minor.patch version with an optional revision (components 0–65534).");
   }
   const manifest = JSON.parse(originals.get("extension/manifest.json"));
   const protocol = originals.get("extension/protocol.js");

@@ -8,9 +8,9 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 await syncVersion(root, undefined, true);
 const extension = join(root, "extension");
 const manifest = JSON.parse(await readFile(join(extension, "manifest.json"), "utf8"));
-const files = await readdir(extension);
+const files = await readdir(extension, { recursive: true });
 const scripts = new Map();
-for await (const name of glob("{extension,server,scripts,tests}/**/*.{js,mjs}", { cwd: root })) {
+for await (const name of glob("{agent,extension,server,platform,scripts,tests}/**/*.{js,mjs}", { cwd: root })) {
   const path = join(root, name);
   execFileSync(process.execPath, ["--check", path], { stdio: "pipe" });
   scripts.set(path, await readFile(path, "utf8"));
@@ -20,6 +20,11 @@ function checkExtensionSource(name, source) {
 }
 const ids = new Set();
 const references = [];
+// Include static elements created by view templates in nested modules.
+for (const [path, source] of scripts) {
+  if (!path.startsWith(extension + (process.platform === "win32" ? "\\" : "/"))) continue;
+  for (const [, id] of source.matchAll(/<[^<>]*?\bid="([\w-]+)"/g)) ids.add(id);
+}
 for (const name of files.filter(name => name.endsWith(".html"))) {
   const html = await readFile(join(extension, name), "utf8");
   checkExtensionSource(name, html);
@@ -31,7 +36,7 @@ for (const name of files.filter(name => name.endsWith(".html"))) {
   }
   for (const [, tag, attribute, reference] of html.matchAll(/<([a-z][\w-]*)\b[^>]*?\b(src|href)="([^"#]+)"/gi)) {
     if (tag === "a" && attribute === "href" && reference.startsWith("https://")) continue;
-    references.push(reference);
+    references.push(join(dirname(name), reference));
   }
 }
 for (const name of files.filter(name => name.endsWith(".js"))) {
@@ -40,12 +45,13 @@ for (const name of files.filter(name => name.endsWith(".js"))) {
   for (const [, id] of source.matchAll(/\$\("([^"]+)"\)/g)) if (!ids.has(id)) throw new Error(`Missing element ${id} used by ${name}.`);
 }
 // A panel action must also be accepted by the service worker before it reaches the coordinator.
-const background = scripts.get(join(extension, manifest.background.service_worker));
+const background = scripts.get(join(extension, "app/background/worker.js"));
 const commands = new Set(JSON.parse(background.match(/const commands = (\[[^;]+\]);/)?.[1] || "[]"));
+if (!commands.size) throw new Error("Missing worker command list.");
 commands.add("READ_REVIEWS");
-for (const name of ["panel.js", "manual-panel.js", "panel.html"]) {
+for (const name of files.filter(file => /\.(?:js|html)$/.test(file))) {
   const panel = await readFile(join(extension, name), "utf8");
-  for (const [, action] of panel.matchAll(/(?:\b(?:command|act)\(|data-command=)"([A-Z_]+)"/g)) {
+  for (const [, action] of panel.matchAll(/(?:(?<!\.)\b(?:command|act)\(|data-command=)"([A-Z_]+)"/g)) {
     if (!commands.has(action)) throw new Error(`Panel command ${action} in ${name} is missing from the background dispatcher.`);
   }
 }
@@ -59,7 +65,7 @@ for (const [path, source] of scripts) {
   if (path.startsWith(join(root, "server")) && /node:sqlite|DatabaseSync|editProduct\(|service\.catalog\(/.test(source)) {
     throw new Error(`Product storage must stay in the browser environment: ${path}`);
   }
-  for (const [, reference] of source.matchAll(/(?:from\s+|import\s*)["'](\.[^"']+)["']/g)) {
+  for (const [, reference] of source.matchAll(/(?:from\s+|import\s*(?:\(\s*)?)["'](\.[^"'?]+)(?:\?[^"']*)?["']/g)) {
     await access(resolve(dirname(path), reference));
   }
 }

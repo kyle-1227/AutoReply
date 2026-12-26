@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>日常巡查 · AutoReply</title>
+  <link rel="stylesheet" href="patrol.css">
+  <script type="module" src="patrol.js"></script>
+</head>
+<body>
+  <header><div class="wrap top">
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#107562"/><path d="M9 24 17 9l8 15M13 20h8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <strong>AutoReply</strong><span class="divider"></span>多店运营
+    <span class="connection" id="connection">正在连接执行器</span>
+  </div></header>
+  <main class="wrap">
+    <div class="headline"><div>
+      <div class="kicker">离线演练　/　仅限模拟店铺</div>
+      <h1>日常巡查</h1>
+      <p>在独立标签中读取评价或商品。遇到登录提示时，仅暂停该店。</p>
+    </div><button id="start" disabled>开始巡查</button></div>
+    <section>
+      <div class="bar"><h2>店铺与任务</h2><span id="selected"></span></div>
+      <div class="scroll"><table>
+        <thead><tr><th><input type="checkbox" id="all" aria-label="选择全部可用店铺"></th><th>店铺</th><th>环境</th><th>读取范围</th><th>最近一次巡查</th><th>结果</th><th>操作</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+      <div class="foot">本机最多同时巡查 2 家店铺。未运行或未绑定的环境不可选。</div>
+    </section>
+    <p id="error" role="alert"></p>
+    <div class="bar history"><h2>批次记录</h2><span id="updated"></span></div>
+    <section id="history" aria-live="polite"></section>
+    <footer>模拟 BitBrowser Local API　·　Windows 本机执行器　·　插件后台只读</footer>
+  </main>
+</body>
+</html>
